@@ -3,8 +3,7 @@
  *
  * Shows the ChatGPT/Codex quota of the account pi is logged into below the editor
  * (whatever model is selected), lists the banked rate-limit resets, lets you
- * redeem one, and then counts down until the weekly window would have reset on
- * its own.
+ * redeem one, and shows the next announced reset from AIHOT's public calendar.
  *
  */
 

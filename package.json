@@ -1,7 +1,7 @@
 {
 	"name": "pi-codex-plan",
 	"version": "0.2.0",
-	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the countdown to the original weekly reset",
+	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
 	"license": "MIT",
 	"keywords": [
