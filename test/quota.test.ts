@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderQuota, windows, windowLabel, remainingColor, formatDuration, type Paint } from "../src/quota.ts";
+import { renderQuota, windows, windowLabel, remainingColor, formatDuration, formatResetWindow, type Paint } from "../src/quota.ts";
 
 const plain: Paint = { fg: (_color, text) => text, bold: (text) => text };
 const tagged: Paint = { fg: (color, text) => `<${color}>${text}`, bold: (text) => `*${text}*` };
@@ -56,6 +56,37 @@ test("reset counts warn within two weeks and become urgent within one week", () 
 	assert.match(renderQuota(view, 40, tagged, NOW)[0], /<warning>1 reset$/);
 	assert.match(renderQuota(view, 40, tagged, NOW + day)[0], /<error>1 reset$/);
 	assert.doesNotMatch(renderQuota({ resets: 0, resetExpiresAt: NOW }, 40, tagged, NOW)[0], /reset/);
+});
+
+test("the next announced reset sits after the banked resets in local time", () => {
+	const at = (hour: number, minute = 0, day = 20) => new Date(2026, 11, day, hour, minute).getTime();
+	const nextReset = { from: at(2), through: at(8), kind: "reset" as const };
+	const [line] = renderQuota({ usage, resets: 2, nextReset }, 120, tagged, NOW);
+	assert.match(line, /<muted>2 resets<dim> │ <accent>reset 12-20 02:00–08:00$/);
+	assert.equal(formatResetWindow(at(2), at(8)), "12-20 02:00–08:00");
+	assert.equal(formatResetWindow(at(23, 30, 20), at(1, 0, 21)), "12-20 23:30–12-21 01:00");
+	assert.equal(formatResetWindow(at(8), at(8)), "12-20 08:00");
+	// The announcement is shown on its own only when there is nothing else to show.
+	assert.equal(renderQuota({ nextReset }, 40, tagged, NOW)[0], "*<text>Codex*<dim> │ <accent>reset 12-20 02:00–08:00");
+	// Once the announced window has passed, the segment disappears before any further fetch.
+	const late = new Date(2026, 11, 21, 0, 0).getTime();
+	assert.doesNotMatch(renderQuota({ usage, resets: 2, nextReset }, 120, plain, late)[0], /reset 12-20/);
+	assert.match(renderQuota({ usage, resets: 2, nextReset }, 120, plain, at(8))[0], /│ reset 12-20 02:00–08:00$/);
+});
+
+test("a reset-card grant is labelled separately, and narrow lines drop it before the banked count", () => {
+	const at = (hour: number) => new Date(2026, 11, 20, hour).getTime();
+	const card = { from: at(2), through: at(8), kind: "card" as const };
+	assert.match(renderQuota({ usage, resets: 2, nextReset: card }, 120, plain, NOW)[0], /│ 2 resets │ reset card 12-20 02:00–08:00$/);
+	const view = { usage, resets: 2, nextReset: { ...card, kind: "reset" as const } };
+	for (let width = 1; width <= 140; width++) {
+		for (const line of renderQuota(view, width, plain, NOW)) assert.ok([...line].length <= width, `width ${width}: ${line}`);
+	}
+	const atWidth = (width: number) => renderQuota(view, width, plain, NOW)[0];
+	assert.match(atWidth(92), /│ 2 resets │ reset 12-20 02:00–08:00$/);
+	assert.equal(atWidth(70), "5h 2h30m 12% │ Week 3d4h 59% │ 2 resets │ reset 12-20 02:00–08:00");
+	assert.equal(atWidth(58), "5h 12% │ Week 59% │ 2 resets │ reset 12-20 02:00–08:00");
+	assert.equal(atWidth(50), "5h 12% │ Week 59% │ 2 resets");
 });
 
 test("errors are shown instead of windows, and optional reset counts are omitted", () => {

@@ -18,12 +18,24 @@ export interface UsageResponse {
 	} | null;
 }
 
+/** Announced Codex reset from AIHOT's public calendar, already converted to epoch milliseconds. */
+export interface ResetAnnouncement {
+	/** Start of the announced window. */
+	from: number;
+	/** End of the announced window; equal to `from` for a single point in time. */
+	through: number;
+	/** Quota reset, or a reset-card grant. */
+	kind: "reset" | "card";
+}
+
 export interface QuotaView {
 	usage?: UsageResponse;
 	/** Banked resets still available. */
 	resets?: number;
 	/** Earliest available reset expiry, in epoch milliseconds. */
 	resetExpiresAt?: number;
+	/** Next announced Codex quota reset from AIHOT's reset calendar. */
+	nextReset?: ResetAnnouncement;
 	error?: string;
 }
 
@@ -82,18 +94,21 @@ interface Detail {
 	bar: boolean;
 	resetTime: boolean;
 	resets: boolean;
+	/** Next announced reset; dropped before the banked reset count. */
+	nextReset: boolean;
 	/** Windows shown, longest last: 2 is 5h and Week, 1 is Week alone. */
 	windows: number;
 }
 
 /** Drop the title first, then compact, then drop from the end of the line, except that Week outlasts 5h. */
 const DETAILS: Detail[] = [
-	{ title: true, bar: true, resetTime: true, resets: true, windows: 2 },
-	{ title: false, bar: true, resetTime: true, resets: true, windows: 2 },
-	{ title: false, bar: false, resetTime: true, resets: true, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: true, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: false, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: false, windows: 1 },
+	{ title: true, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2 },
+	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2 },
+	{ title: false, bar: false, resetTime: true, resets: true, nextReset: true, windows: 2 },
+	{ title: false, bar: false, resetTime: false, resets: true, nextReset: true, windows: 2 },
+	{ title: false, bar: false, resetTime: false, resets: true, nextReset: false, windows: 2 },
+	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2 },
+	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 1 },
 ];
 
 /** pi-sub-bar's default window: bold title, plain reset time, a heavy bar, the used percent. */
@@ -119,6 +134,18 @@ function textSegment(text: string, color: Color): Segment {
 	return { plain: text, paint: (paint) => paint.fg(color, text) };
 }
 
+const two = (value: number) => String(value).padStart(2, "0");
+const localDay = (ms: number) => { const date = new Date(ms); return `${two(date.getMonth() + 1)}-${two(date.getDate())}`; };
+const localTime = (ms: number) => { const date = new Date(ms); return `${two(date.getHours())}:${two(date.getMinutes())}`; };
+
+/** Local-time reset window, e.g. "12-20 02:00–08:00" or "12-20 23:00–12-21 01:00". */
+export function formatResetWindow(from: number, through: number): string {
+	const start = `${localDay(from)} ${localTime(from)}`;
+	if (through <= from) return start;
+	const end = localDay(through) === localDay(from) ? localTime(through) : `${localDay(through)} ${localTime(through)}`;
+	return `${start}–${end}`;
+}
+
 function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
 	const segments: Segment[] = [];
 	if (detail.title) segments.push({ plain: "Codex", paint: (paint) => paint.bold(paint.codexTitle?.() ?? paint.fg("text", "Codex")) });
@@ -128,6 +155,11 @@ function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
 		const remaining = (view.resetExpiresAt ?? Infinity) - now;
 		const color = remaining <= 7 * 86_400_000 ? "error" : remaining <= 14 * 86_400_000 ? "warning" : "muted";
 		segments.push(textSegment(`${view.resets} reset${view.resets === 1 ? "" : "s"}`, color));
+	}
+	// Hide an announcement whose window has passed even before the next calendar fetch drops it.
+	if (detail.nextReset && view.nextReset && view.nextReset.through >= now) {
+		const label = view.nextReset.kind === "reset" ? "reset" : "reset card";
+		segments.push(textSegment(`${label} ${formatResetWindow(view.nextReset.from, view.nextReset.through)}`, "accent"));
 	}
 	return segments;
 }

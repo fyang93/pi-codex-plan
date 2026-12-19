@@ -5,16 +5,23 @@
 A [pi](https://pi.dev) extension for the ChatGPT (Codex) plan pi is logged into:
 
 - **Limits below the editor** — the 5-hour and weekly windows as bars, how much is used, when each resets, how
-  many banked resets you have.
+  many banked resets you have, and the next announced Codex reset.
 - **`/codex reset`** — list the banked rate-limit resets and redeem one.
 
 ```
-Codex │ 5h 2h30m ━━━━━━━━━━━━━━━━━━ 12% │ Week 3d4h ━━━━━━━━━━━━━━━━━ 59% │ 2 resets
+Codex │ 5h 2h30m ━━━━━━━━━━━━━━━━━━ 12% │ Week 3d4h ━━━━━━━━━━━━━━━━━ 59% │ 2 resets │ reset 12-20 02:00–08:00
 ```
 
 The line follows your ChatGPT login, not the selected model, so it also shows under routers and other providers.
 Bars show how much is used and turn amber over 50% and red over 75%.
 The reset count turns amber if any available reset expires within 14 days, or red within 7 days (inclusive).
+The announced reset sits after the banked resets, in your local time (`reset card` when it is a reset-card grant
+rather than a quota reset), and is dropped first when the terminal gets too narrow. Only upcoming announcements
+are shown: nothing is guessed from past intervals, and a failed calendar fetch silently keeps the last value.
+
+Reset announcements come from [AIHOT](https://aihot.news/codex-reset)'s public Codex reset calendar, read
+anonymously without an API key. AIHOT predicts the window from the original post and past resets, so it is not an
+official OpenAI schedule; the actual reset still depends on your own Codex quota.
 
 ## Install
 
@@ -42,18 +49,25 @@ The limits refresh every five minutes and after each turn (at most once a minute
 share one snapshot (`codex-plan-usage.json` in the pi agent directory, guarded by a lock file), so running
 many sessions sends no more requests than running one. `/codex` always queries the backend.
 
+The AIHOT calendar is shared the same way (`codex-plan-aihot.json`) and read at most once every 10 minutes, with
+`If-None-Match` so unchanged answers cost a 304 — opening many sessions does not multiply calendar requests.
+A `429` pauses calendar polling for its `Retry-After` (an hour when the header is missing), and any other
+failure backs off for 10 minutes.
+
 Redeeming asks for confirmation with **Cancel as the default**, because it spends the reset for good.
 
 ## How it works
 
 It reads the ChatGPT OAuth token from the **`openai-codex` entry** in pi's credential store
-(`~/.pi/agent/auth.json`, or `$PI_CODING_AGENT_DIR/auth.json`) and only talks to `chatgpt.com`:
+(`~/.pi/agent/auth.json`, or `$PI_CODING_AGENT_DIR/auth.json`), talks to `chatgpt.com`, and reads AIHOT's
+public reset calendar anonymously:
 
 | Endpoint | Used for |
 |---|---|
 | `GET /backend-api/wham/usage` | Rate-limit windows |
 | `GET /backend-api/wham/rate-limit-reset-credits` | Banked resets |
 | `POST /backend-api/wham/rate-limit-reset-credits/consume` | Redeem one reset |
+| `GET https://aihot.news/api/v1/codex-resets/recent` | Next announced reset (no auth, gzip required, 10-minute cadence, ETag) |
 
 These are the private endpoints the official Codex CLI uses; OpenAI can change them at any time.
 

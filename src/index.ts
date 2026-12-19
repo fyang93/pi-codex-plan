@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse } from "./quota.ts";
+import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { codexShimmer } from "./shimmer.ts";
 import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
 
@@ -174,6 +175,8 @@ export default function (pi: ExtensionAPI) {
 	let refreshing: Promise<void> | undefined;
 	// Shared by every pi session, so many open sessions cost no more requests than one.
 	const shared = sharedRefresh<QuotaView>("codex-plan-usage");
+	// AIHOT's reset calendar is account-independent and polled at most every 10 minutes.
+	const resetCalendar = sharedRefresh<CalendarView>("codex-plan-aihot");
 
 	const paint = (ctx: ExtensionContext): Paint => ({
 		fg: (color, text) => ctx.ui.theme.fg(color, text),
@@ -201,9 +204,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const fetchView = async (auth: CodexAuth, previous: QuotaView = {}): Promise<{ view: QuotaView }> => {
-		const [usage, credits] = await Promise.allSettled([
+		const [usage, credits, calendar] = await Promise.allSettled([
 			api<UsageResponse>(auth, "/wham/usage"),
 			api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits"),
+			resetCalendar.refresh("codex-resets", CALENDAR_MIN_INTERVAL_MS, fetchCodexCalendar),
 		]);
 		const available = credits.status === "fulfilled"
 			? (credits.value.credits ?? []).filter((credit) => credit.status === "available")
@@ -213,6 +217,7 @@ export default function (pi: ExtensionAPI) {
 			usage: usage.status === "fulfilled" ? usage.value : previous.usage,
 			resets: available ? available.length : previous.resets,
 			resetExpiresAt: available ? Math.min(...available.map(expiryMs)) : previous.resetExpiresAt,
+			nextReset: calendar.status === "fulfilled" ? calendar.value.view?.next : previous.nextReset,
 			error: usage.status === "rejected" ? shortError(usage.reason) : undefined,
 		} };
 	};

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import extension from "../src/index.ts";
+import { formatResetWindow } from "../src/quota.ts";
 
 async function setup(t: TestContext) {
 	const dir = await mkdtemp(join(tmpdir(), "codex-plan-test-"));
@@ -19,12 +20,20 @@ async function setup(t: TestContext) {
 	let used = 38;
 	let poll: () => void;
 	t.mock.method(Date, "now", () => now);
-	let respond: (url: string, init?: RequestInit) => Response | Promise<Response> = (url) => new Response(JSON.stringify(
-		url.endsWith("/wham/usage")
+	let calendar: unknown = { schemaVersion: 1, events: [] };
+	const aihotHeaders: Array<Record<string, string>> = [];
+	let respond: (url: string, init?: RequestInit) => Response | Promise<Response> = (url) => {
+		if (url.startsWith("https://aihot.news/")) {
+			return new Response(JSON.stringify(calendar), { headers: { ETag: '"calendar-1"' } });
+		}
+		return new Response(JSON.stringify(url.endsWith("/wham/usage")
 			? { plan_type: "pro", rate_limit: { primary_window: { used_percent: used, limit_window_seconds: 18_000, reset_after_seconds: 3600 } } }
-			: { credits: [] },
-	));
-	const fetchMock = t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => respond(url, init));
+			: { credits: [] }));
+	};
+	const fetchMock = t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => {
+		if (url.startsWith("https://aihot.news/")) aihotHeaders.push((init?.headers ?? {}) as Record<string, string>);
+		return respond(url, init);
+	});
 	let providerAuth: (() => Promise<{ auth: { apiKey?: string } } | undefined>) | undefined;
 	t.mock.method(globalThis, "setInterval", (callback: () => void) => {
 		poll = callback;
@@ -67,9 +76,11 @@ async function setup(t: TestContext) {
 		now: () => now,
 		use: (percent: number) => { used = percent; },
 		respond: (handler: typeof respond) => { respond = handler; },
+		calendar: (payload: unknown) => { calendar = payload; },
+		aihotHeaders: () => aihotHeaders,
 		setProviderAuth: (handler: typeof providerAuth) => { providerAuth = handler; },
-		// One refresh is two requests: usage and reset credits.
-		refreshes: () => fetchMock.mock.callCount() / 2,
+		// One refresh is two backend requests: usage and reset credits.
+		refreshes: () => fetchMock.mock.calls.filter((call) => String(call.arguments[0]).startsWith("https://chatgpt.com/")).length / 2,
 	};
 }
 
@@ -116,7 +127,7 @@ test("sessions share one snapshot instead of each querying the backend", async (
 	assert.equal(app.refreshes(), 1);
 	assert.match(first.widget()![0], /38%/);
 	assert.match(second.widget()![0], /38%/);
-	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "codex-plan-usage.json"]);
+	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "codex-plan-aihot.json", "codex-plan-usage.json"]);
 	assert.doesNotMatch(await readFile(join(app.dir, "codex-plan-usage.json"), "utf8"), /test-token|acct/);
 
 	// Turns are throttled across sessions, not per session.
@@ -191,6 +202,7 @@ test("near-expiry OAuth tokens are refreshed through pi before querying", async 
 	const fresh = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fresh-acct" } })).toString("base64url")}.s`;
 	const seen: Array<{ authorization?: string; account?: string }> = [];
 	app.respond((url, init) => {
+		if (!url.startsWith("https://chatgpt.com/")) return new Response("", { status: 304 });
 		const headers = init?.headers as Record<string, string>;
 		seen.push({ authorization: headers?.Authorization, account: headers?.["ChatGPT-Account-Id"] });
 		return new Response(JSON.stringify(url.endsWith("/wham/usage")
@@ -212,6 +224,39 @@ test("a failed credential refresh falls back to the stored token", async (t) => 
 	const s = app.session();
 	await s.start();
 	assert.match(s.widget()![0], /38%/);
+});
+
+test("the AIHOT reset calendar is shared across sessions and polled every 10 minutes", async (t) => {
+	const app = await setup(t);
+	const from = new Date(2026, 11, 20, 2).getTime();
+	const through = new Date(2026, 11, 20, 8).getTime();
+	const event = (status: string, type: string, a: number, b: number) => ({ status, type, estimate: { from: new Date(a).toISOString(), through: new Date(b).toISOString() } });
+	app.calendar({ schemaVersion: 1, events: [
+		event("confirmed", "direct_reset", from, through),
+		event("announced", "direct_reset", app.now() - 3_600_000, app.now() - 600_000), // window already passed
+		event("announced", "direct_reset", from, through),
+	] });
+	const [first, second] = [app.session(), app.session()];
+	await Promise.all([first.start(), second.start()]);
+	await new Promise(resolve => setTimeout(resolve, 400));
+	// One shared snapshot for every open session: two sessions cost one calendar request.
+	assert.equal(app.aihotHeaders().length, 1);
+	const expected = `reset ${formatResetWindow(from, through)}`;
+	assert.ok(first.widget()![0].endsWith(`38% │ ${expected}`), first.widget()![0]);
+	assert.ok(second.widget()![0].endsWith(expected), second.widget()![0]);
+
+	// Five minutes later only the quota is refreshed; the calendar keeps its 10-minute cadence.
+	app.advance(300_000);
+	await first.tick();
+	assert.equal(app.refreshes(), 2);
+	assert.equal(app.aihotHeaders().length, 1);
+
+	// At ten minutes it polls again, with the stored ETag.
+	app.advance(300_000);
+	await first.turn();
+	assert.equal(app.aihotHeaders().length, 2);
+	assert.equal(app.aihotHeaders()[1]["If-None-Match"], '"calendar-1"');
+	assert.ok(first.widget()![0].endsWith(expected), first.widget()![0]);
 });
 
 test("re-login clears a cached login-expired error immediately", async (t) => {
