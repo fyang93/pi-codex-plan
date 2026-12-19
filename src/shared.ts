@@ -16,7 +16,7 @@ const LOCK_POLLS = 100;
 
 export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 
-/** Identifies the logged-in account without storing the credential itself. */
+/** Identifies the logged-in account and credential generation without storing the credential itself. */
 export const accountKey = (secret: string) => createHash("sha256").update(secret).digest("hex").slice(0, 16);
 
 export interface Snapshot<V> {

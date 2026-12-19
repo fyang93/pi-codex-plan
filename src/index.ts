@@ -24,11 +24,31 @@ const AFTER_TURN_MIN_MS = 60_000;
 const TIMER_MIN_AGE_MS = REFRESH_MS - 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const USER_AGENT = "pi-codex-plan";
+const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 
 interface CodexAuth {
 	access: string;
 	accountId?: string;
 	expires?: number;
+}
+
+/** HTTP rejection from the backend, kept structured so callers do not have to parse error text. */
+class HttpError extends Error {
+	status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.status = status;
+	}
+}
+
+function accessAccountId(access: string): string | undefined {
+	try {
+		const payload = JSON.parse(Buffer.from(access.split(".")[1] ?? "", "base64url").toString("utf8"));
+		const accountId = payload?.[JWT_CLAIM_PATH]?.chatgpt_account_id;
+		return typeof accountId === "string" && accountId ? accountId : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 interface ResetCredit {
@@ -79,6 +99,23 @@ async function readAuth(): Promise<CodexAuth> {
 	return auth;
 }
 
+/**
+ * Prefer pi's resolved provider auth so an OAuth token near expiry is refreshed and persisted
+ * under pi's credential lock. Fall back to the stored credential when the registry is unavailable
+ * or a refresh fails; the backend's 401/403 remains the authoritative rejection.
+ */
+async function resolveAuth(ctx: ExtensionContext): Promise<CodexAuth> {
+	const stored = await readAuth();
+	try {
+		const resolved = await ctx.modelRegistry?.getProviderAuth("openai-codex");
+		const access = resolved?.auth?.apiKey;
+		if (access) return { access, accountId: accessAccountId(access) ?? stored.accountId, expires: stored.expires };
+	} catch {
+		// Use the stored credential; the quota request will decide whether it is still accepted.
+	}
+	return stored;
+}
+
 async function api<T>(auth: CodexAuth, path: string, init?: RequestInit): Promise<T> {
 	const headers: Record<string, string> = {
 		Authorization: `Bearer ${auth.access}`,
@@ -95,10 +132,10 @@ async function api<T>(auth: CodexAuth, path: string, init?: RequestInit): Promis
 
 	if (!response.ok) {
 		if (response.status === 401 || response.status === 403) {
-			throw new Error("ChatGPT session rejected (HTTP " + response.status + "). Re-login in pi with /login.");
+			throw new HttpError(response.status, "ChatGPT session rejected (HTTP " + response.status + "). Re-login in pi with /login.");
 		}
 		const body = (await response.text().catch(() => "")).slice(0, 200);
-		throw new Error(`GET ${path} failed: HTTP ${response.status}${body ? ` — ${body}` : ""}`);
+		throw new HttpError(response.status, `GET ${path} failed: HTTP ${response.status}${body ? ` — ${body}` : ""}`);
 	}
 	return (await response.json()) as T;
 }
@@ -194,8 +231,18 @@ export default function (pi: ExtensionAPI) {
 					render(ctx, false);
 					return;
 				}
-				const auth = await readAuth();
-				const result = await shared.refresh(accountKey(auth.accountId ?? auth.access), minAge,
+				let auth: CodexAuth;
+				try {
+					auth = await resolveAuth(ctx);
+				} catch {
+					view = {};
+					shared.forget();
+					render(ctx, false);
+					return;
+				}
+				// Include the access token so a login refresh or re-login starts from a clean snapshot
+				// instead of reusing a cached "login expired" error for the same account.
+				const result = await shared.refresh(accountKey(`${auth.accountId ?? ""}\n${auth.access}`), minAge,
 					previous => fetchView(auth, previous));
 				view = result.view ?? {};
 				render(ctx, true);
@@ -288,7 +335,7 @@ export default function (pi: ExtensionAPI) {
 			let auth: CodexAuth;
 			let credits: ResetCreditsResponse;
 			try {
-				auth = await readAuth();
+				auth = await resolveAuth(ctx);
 				credits = await api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits");
 			} catch (error) {
 				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
@@ -360,6 +407,7 @@ export default function (pi: ExtensionAPI) {
 }
 
 function shortError(reason: unknown): string {
-	const message = reason instanceof Error ? reason.message : String(reason);
-	return /401|403|rejected/.test(message) ? "login expired — /login" : "unavailable";
+	return reason instanceof HttpError && (reason.status === 401 || reason.status === 403)
+		? "login expired — /login"
+		: "unavailable";
 }

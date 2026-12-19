@@ -19,11 +19,13 @@ async function setup(t: TestContext) {
 	let used = 38;
 	let poll: () => void;
 	t.mock.method(Date, "now", () => now);
-	const fetchMock = t.mock.method(globalThis, "fetch", async (url: string) => new Response(JSON.stringify(
+	let respond: (url: string, init?: RequestInit) => Response | Promise<Response> = (url) => new Response(JSON.stringify(
 		url.endsWith("/wham/usage")
 			? { plan_type: "pro", rate_limit: { primary_window: { used_percent: used, limit_window_seconds: 18_000, reset_after_seconds: 3600 } } }
 			: { credits: [] },
-	)));
+	));
+	const fetchMock = t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => respond(url, init));
+	let providerAuth: (() => Promise<{ auth: { apiKey?: string } } | undefined>) | undefined;
 	t.mock.method(globalThis, "setInterval", (callback: () => void) => {
 		poll = callback;
 		return { unref() {} };
@@ -41,7 +43,9 @@ async function setup(t: TestContext) {
 		let widget: string[] | undefined;
 		let tick: () => void;
 		const notifications: string[] = [];
-		const ctx = { hasUI: true, ui: {
+		const ctx = { hasUI: true, modelRegistry: {
+			getProviderAuth: async () => providerAuth?.(),
+		}, ui: {
 			theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
 			setWidget: (_key: string, factory: any) => { widget = factory?.().render(160); },
 			notify: (message: string) => notifications.push(message),
@@ -62,6 +66,8 @@ async function setup(t: TestContext) {
 		advance: (ms: number) => { now += ms; },
 		now: () => now,
 		use: (percent: number) => { used = percent; },
+		respond: (handler: typeof respond) => { respond = handler; },
+		setProviderAuth: (handler: typeof providerAuth) => { providerAuth = handler; },
 		// One refresh is two requests: usage and reset credits.
 		refreshes: () => fetchMock.mock.callCount() / 2,
 	};
@@ -161,4 +167,69 @@ test("logging out hides the line and reports it", async (t) => {
 	assert.equal(first.widget(), undefined);
 	assert.match(first.notifications.at(-1)!, /not logged in/);
 	assert.equal(app.refreshes(), 1);
+});
+
+test("only real 401/403 responses show login expired", async (t) => {
+	const app = await setup(t);
+	app.respond(() => new Response("upstream rejected (401)", { status: 500 }));
+	const s = app.session();
+	await s.start();
+	assert.match(s.widget()![0], /Codex │ unavailable$/);
+	assert.doesNotMatch(s.widget()![0], /login expired/);
+});
+
+test("a 401 response shows login expired", async (t) => {
+	const app = await setup(t);
+	app.respond(() => new Response("no", { status: 401 }));
+	const s = app.session();
+	await s.start();
+	assert.equal(s.widget()![0], "Codex │ login expired — /login");
+});
+
+test("near-expiry OAuth tokens are refreshed through pi before querying", async (t) => {
+	const app = await setup(t);
+	const fresh = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fresh-acct" } })).toString("base64url")}.s`;
+	const seen: Array<{ authorization?: string; account?: string }> = [];
+	app.respond((url, init) => {
+		const headers = init?.headers as Record<string, string>;
+		seen.push({ authorization: headers?.Authorization, account: headers?.["ChatGPT-Account-Id"] });
+		return new Response(JSON.stringify(url.endsWith("/wham/usage")
+			? { plan_type: "pro", rate_limit: { primary_window: { used_percent: 42, limit_window_seconds: 18_000, reset_after_seconds: 3600 } } }
+			: { credits: [] }));
+	});
+	app.setProviderAuth(async () => ({ auth: { apiKey: fresh }, source: "OAuth" }));
+	const s = app.session();
+	await s.start();
+	assert.match(s.widget()![0], /42%/);
+	assert.ok(seen.length > 0);
+	assert.ok(seen.every((headers) => headers.authorization === `Bearer ${fresh}`));
+	assert.ok(seen.every((headers) => headers.account === "fresh-acct"));
+});
+
+test("a failed credential refresh falls back to the stored token", async (t) => {
+	const app = await setup(t);
+	app.setProviderAuth(async () => { throw new Error("refresh unavailable"); });
+	const s = app.session();
+	await s.start();
+	assert.match(s.widget()![0], /38%/);
+});
+
+test("re-login clears a cached login-expired error immediately", async (t) => {
+	const app = await setup(t);
+	let failing = true;
+	app.respond((url) => failing
+		? new Response("unauthorized", { status: 401 })
+		: new Response(JSON.stringify(url.endsWith("/wham/usage")
+			? { plan_type: "pro", rate_limit: { primary_window: { used_percent: 38, limit_window_seconds: 18_000, reset_after_seconds: 3600 } } }
+			: { credits: [] })));
+	const s = app.session();
+	await s.start();
+	assert.match(s.widget()![0], /login expired/);
+	assert.equal(app.refreshes(), 1);
+	failing = false;
+	await writeFile(join(app.dir, "auth.json"), JSON.stringify({ "openai-codex": { access: "fresh-token", accountId: "acct" } }));
+	await s.turn();
+	assert.equal(app.refreshes(), 2);
+	assert.match(s.widget()![0], /38%/);
+	assert.doesNotMatch(s.widget()![0], /login expired/);
 });
