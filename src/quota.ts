@@ -45,10 +45,14 @@ export interface Paint {
 	fg(color: Color, text: string): string;
 	bold(text: string): string;
 	codexTitle?(): string;
+	/** Optional moving-logo gradient for the announced reset; falls back to the accent color. */
+	gradient?(text: string): string;
 }
 
 export const WARNING_AT_MS = 24 * 3600 * 1000;
 export const URGENT_AT_MS = 2 * 3600 * 1000;
+/** Within a day, the reset count is painted with the fast-mode gradient instead of a flat color. */
+export const EMPHASIS_AT_MS = 24 * 3600 * 1000;
 const MIN_BAR = 4;
 
 export function formatDuration(ms: number): string {
@@ -153,13 +157,19 @@ function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
 	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
 	if (detail.resets && view.resets) {
 		const remaining = (view.resetExpiresAt ?? Infinity) - now;
-		const color = remaining <= 7 * 86_400_000 ? "error" : remaining <= 14 * 86_400_000 ? "warning" : "muted";
-		segments.push(textSegment(`${view.resets} reset${view.resets === 1 ? "" : "s"}`, color));
+		const text = `${view.resets} reset${view.resets === 1 ? "" : "s"}`;
+		if (remaining <= EMPHASIS_AT_MS) {
+			segments.push({ plain: text, paint: (paint) => paint.gradient?.(text) ?? paint.fg("error", text) });
+		} else {
+			const color = remaining <= 7 * 86_400_000 ? "error" : remaining <= 14 * 86_400_000 ? "warning" : "muted";
+			segments.push(textSegment(text, color));
+		}
 	}
 	// Hide an announcement whose window has passed even before the next calendar fetch drops it.
 	if (detail.nextReset && view.nextReset && view.nextReset.through >= now) {
 		const label = view.nextReset.kind === "reset" ? "reset" : "reset card";
-		segments.push(textSegment(`${label} ${formatResetWindow(view.nextReset.from, view.nextReset.through)}`, "accent"));
+		const text = `${label} ${formatResetWindow(view.nextReset.from, view.nextReset.through)}`;
+		segments.push({ plain: text, paint: (paint) => paint.gradient?.(text) ?? paint.fg("accent", text) });
 	}
 	return segments;
 }

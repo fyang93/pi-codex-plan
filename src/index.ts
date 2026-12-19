@@ -14,7 +14,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
-import { codexShimmer } from "./shimmer.ts";
+import { codexGradient, codexShimmer } from "./shimmer.ts";
 import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
 
 const BACKEND = "https://chatgpt.com/backend-api";
@@ -181,6 +181,7 @@ export default function (pi: ExtensionAPI) {
 	const paint = (ctx: ExtensionContext): Paint => ({
 		fg: (color, text) => ctx.ui.theme.fg(color, text),
 		bold: (text) => ctx.ui.theme.bold(text),
+		gradient: (text) => codexGradient(text),
 	});
 
 	/** The plan line below the editor; hidden while pi is not logged in to ChatGPT. */

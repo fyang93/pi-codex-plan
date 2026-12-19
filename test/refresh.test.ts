@@ -242,8 +242,10 @@ test("the AIHOT reset calendar is shared across sessions and polled every 10 min
 	// One shared snapshot for every open session: two sessions cost one calendar request.
 	assert.equal(app.aihotHeaders().length, 1);
 	const expected = `reset ${formatResetWindow(from, through)}`;
-	assert.ok(first.widget()![0].endsWith(`38% │ ${expected}`), first.widget()![0]);
-	assert.ok(second.widget()![0].endsWith(expected), second.widget()![0]);
+	const plain = (line: string) => line.replace(/\x1b\[[0-9;]+m/g, "");
+	assert.match(first.widget()![0], /\x1b\[38;2;/); // painted with the fast-mode gradient
+	assert.ok(plain(first.widget()![0]).endsWith(`38% │ ${expected}`), first.widget()![0]);
+	assert.ok(plain(second.widget()![0]).endsWith(expected), second.widget()![0]);
 
 	// Five minutes later only the quota is refreshed; the calendar keeps its 10-minute cadence.
 	app.advance(300_000);
@@ -256,7 +258,7 @@ test("the AIHOT reset calendar is shared across sessions and polled every 10 min
 	await first.turn();
 	assert.equal(app.aihotHeaders().length, 2);
 	assert.equal(app.aihotHeaders()[1]["If-None-Match"], '"calendar-1"');
-	assert.ok(first.widget()![0].endsWith(expected), first.widget()![0]);
+	assert.ok(plain(first.widget()![0]).endsWith(expected), first.widget()![0]);
 });
 
 test("re-login clears a cached login-expired error immediately", async (t) => {

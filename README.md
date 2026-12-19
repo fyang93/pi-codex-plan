@@ -14,9 +14,10 @@ Codex │ 5h 2h30m ━━━━━━━━━━━━━━━━━━ 12% �
 
 The line follows your ChatGPT login, not the selected model, so it also shows under routers and other providers.
 Bars show how much is used and turn amber over 50% and red over 75%.
-The reset count turns amber if any available reset expires within 14 days, or red within 7 days (inclusive).
+The reset count turns amber if any available reset expires within 14 days, or red within 7 days (inclusive);
+within 24 hours it uses the same four-color gradient as the fast-mode title.
 The announced reset sits after the banked resets, in your local time (`reset card` when it is a reset-card grant
-rather than a quota reset), and is dropped first when the terminal gets too narrow. Only upcoming announcements
+rather than a quota reset), painted with that gradient too, and is dropped first when the terminal gets too narrow. Only upcoming announcements
 are shown: nothing is guessed from past intervals, and a failed calendar fetch silently keeps the last value.
 
 Reset announcements come from [AIHOT](https://aihot.news/codex-reset)'s public Codex reset calendar, read

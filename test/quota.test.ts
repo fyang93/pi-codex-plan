@@ -58,6 +58,20 @@ test("reset counts warn within two weeks and become urgent within one week", () 
 	assert.doesNotMatch(renderQuota({ resets: 0, resetExpiresAt: NOW }, 40, tagged, NOW)[0], /reset/);
 });
 
+test("resets expiring within a day are painted with the gradient", () => {
+	const hour = 3_600_000;
+	const gradient: Paint = { ...tagged, gradient: (text) => `{gradient:${text}}` };
+	const at = (remaining: number) => renderQuota({ resets: 2, resetExpiresAt: NOW + remaining }, 80, gradient, NOW)[0];
+	assert.match(at(24 * hour), /\{gradient:2 resets\}$/);
+	assert.match(at(hour), /\{gradient:2 resets\}$/);
+	assert.match(at(0), /\{gradient:2 resets\}$/);
+	assert.match(at(24 * hour + 1), /<error>2 resets$/);
+	assert.match(at(8 * 24 * hour), /<warning>2 resets$/);
+	assert.match(at(30 * 24 * hour), /<muted>2 resets$/);
+	// Without a gradient (plain/tagged paints), a day or less falls back to the error color.
+	assert.match(renderQuota({ resets: 2, resetExpiresAt: NOW + hour }, 80, tagged, NOW)[0], /<error>2 resets$/);
+});
+
 test("the next announced reset sits after the banked resets in local time", () => {
 	const at = (hour: number, minute = 0, day = 20) => new Date(2026, 11, day, hour, minute).getTime();
 	const nextReset = { from: at(2), through: at(8), kind: "reset" as const };
@@ -68,6 +82,9 @@ test("the next announced reset sits after the banked resets in local time", () =
 	assert.equal(formatResetWindow(at(8), at(8)), "12-20 08:00");
 	// The announcement is shown on its own only when there is nothing else to show.
 	assert.equal(renderQuota({ nextReset }, 40, tagged, NOW)[0], "*<text>Codex*<dim> │ <accent>reset 12-20 02:00–08:00");
+	// A paint with the fast-mode gradient colors the whole segment with it, accent is the fallback.
+	const gradient: Paint = { ...tagged, gradient: (text) => `{gradient:${text}}` };
+	assert.equal(renderQuota({ nextReset }, 40, gradient, NOW)[0], "*<text>Codex*<dim> │ {gradient:reset 12-20 02:00–08:00}");
 	// Once the announced window has passed, the segment disappears before any further fetch.
 	const late = new Date(2026, 11, 21, 0, 0).getTime();
 	assert.doesNotMatch(renderQuota({ usage, resets: 2, nextReset }, 120, plain, late)[0], /reset 12-20/);
