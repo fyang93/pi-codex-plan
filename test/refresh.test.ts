@@ -35,8 +35,11 @@ async function setup(t: TestContext) {
 		return respond(url, init);
 	});
 	let providerAuth: (() => Promise<{ auth: { apiKey?: string } } | undefined>) | undefined;
-	t.mock.method(globalThis, "setInterval", (callback: () => void) => {
-		poll = callback;
+	const animations: Array<() => void> = [];
+	let renders = 0;
+	t.mock.method(globalThis, "setInterval", (callback: () => void, ms?: number) => {
+		if (ms === 50) animations.push(callback);
+		else poll = callback;
 		return { unref() {} };
 	});
 	t.mock.method(globalThis, "clearInterval", () => {});
@@ -56,7 +59,9 @@ async function setup(t: TestContext) {
 			getProviderAuth: async () => providerAuth?.(),
 		}, ui: {
 			theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
-			setWidget: (_key: string, factory: any) => { widget = factory?.().render(160); },
+			setWidget: (_key: string, factory: any) => {
+				widget = factory?.({ requestRender: () => { renders++; } })?.render(160);
+			},
 			notify: (message: string) => notifications.push(message),
 		} };
 		return {
@@ -78,6 +83,10 @@ async function setup(t: TestContext) {
 		respond: (handler: typeof respond) => { respond = handler; },
 		calendar: (payload: unknown) => { calendar = payload; },
 		aihotHeaders: () => aihotHeaders,
+		// 50ms widget animation timers registered so far, and how many frames they asked to render.
+		animations: () => animations.length,
+		tickAnimation: () => animations.at(-1)?.(),
+		renders: () => renders,
 		setProviderAuth: (handler: typeof providerAuth) => { providerAuth = handler; },
 		// One refresh is two backend requests: usage and reset credits.
 		refreshes: () => fetchMock.mock.calls.filter((call) => String(call.arguments[0]).startsWith("https://chatgpt.com/")).length / 2,
@@ -89,9 +98,11 @@ test("fast toggles the animated title and priority tier without fetching quota",
 	const s = app.session();
 	await s.start();
 	const standard = s.widget()![0];
+	assert.equal(app.animations(), 0);
 	await s.command("fast");
 	const animated = s.widget()![0];
 	assert.match(animated, /\x1b\[38;2;/);
+	assert.ok(app.animations() > 0, "the fast title starts the animation timer");
 	assert.equal(animated.replace(/\x1b\[[0-9;]+m/g, ""), standard);
 	assert.deepEqual(s.request("openai-codex", "openai-codex-responses"), { stream: true, service_tier: "priority" });
 	assert.equal(s.request("other", "openai-responses"), undefined);
@@ -246,6 +257,11 @@ test("the AIHOT reset calendar is shared across sessions and polled every 10 min
 	assert.match(first.widget()![0], /\x1b\[38;2;/); // painted with the fast-mode gradient
 	assert.ok(plain(first.widget()![0]).endsWith(`38% │ ${expected}`), first.widget()![0]);
 	assert.ok(plain(second.widget()![0]).endsWith(expected), second.widget()![0]);
+	// The announcement animates like the fast-mode title even though fast mode is off.
+	assert.ok(app.animations() > 0);
+	const frames = app.renders();
+	app.tickAnimation();
+	assert.equal(app.renders(), frames + 1);
 
 	// Five minutes later only the quota is refreshed; the calendar keeps its 10-minute cadence.
 	app.advance(300_000);

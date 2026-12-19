@@ -12,9 +12,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse } from "./quota.ts";
+import { formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
-import { codexGradient, codexShimmer } from "./shimmer.ts";
+import { gradientText } from "./gradient.ts";
 import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
 
 const BACKEND = "https://chatgpt.com/backend-api";
@@ -178,10 +178,10 @@ export default function (pi: ExtensionAPI) {
 	// AIHOT's reset calendar is account-independent and polled at most every 10 minutes.
 	const resetCalendar = sharedRefresh<CalendarView>("codex-plan-aihot");
 
-	const paint = (ctx: ExtensionContext): Paint => ({
+	const paint = (ctx: ExtensionContext, start = Date.now()): Paint => ({
 		fg: (color, text) => ctx.ui.theme.fg(color, text),
 		bold: (text) => ctx.ui.theme.bold(text),
-		gradient: (text) => codexGradient(text),
+		gradient: (text) => gradientText(text, Date.now() - start),
 	});
 
 	/** The plan line below the editor; hidden while pi is not logged in to ChatGPT. */
@@ -191,10 +191,11 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		ctx.ui.setWidget(WIDGET_KEY, (tui) => {
-			const style = paint(ctx);
 			const start = Date.now();
-			if (fast) style.codexTitle = () => codexShimmer(Date.now() - start);
-			const timer = fast ? setInterval(() => tui.requestRender(), 50) : undefined;
+			const style = paint(ctx, start);
+			if (fast) style.codexTitle = () => gradientText("Codex", Date.now() - start);
+			// Any gradient on the line (fast title, announced reset, or a reset expiring within a day) ticks the bands.
+			const timer = fast || wantsGradient(view, start) ? setInterval(() => tui.requestRender(), 50) : undefined;
 			timer?.unref?.();
 			return {
 				render: (width: number) => renderQuota(view, width, style),

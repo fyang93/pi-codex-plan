@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderQuota, windows, windowLabel, remainingColor, formatDuration, formatResetWindow, type Paint } from "../src/quota.ts";
+import { renderQuota, windows, windowLabel, remainingColor, formatDuration, formatResetWindow, wantsGradient, type Paint } from "../src/quota.ts";
 
 const plain: Paint = { fg: (_color, text) => text, bold: (text) => text };
 const tagged: Paint = { fg: (color, text) => `<${color}>${text}`, bold: (text) => `*${text}*` };
@@ -70,6 +70,17 @@ test("resets expiring within a day are painted with the gradient", () => {
 	assert.match(at(30 * 24 * hour), /<muted>2 resets$/);
 	// Without a gradient (plain/tagged paints), a day or less falls back to the error color.
 	assert.match(renderQuota({ resets: 2, resetExpiresAt: NOW + hour }, 80, tagged, NOW)[0], /<error>2 resets$/);
+});
+
+test("animation runs whenever any gradient segment can appear", () => {
+	const day = 24 * 3_600_000;
+	const at = (h: number) => new Date(2026, 11, 20, h).getTime();
+	assert.equal(wantsGradient({ usage }, NOW), false);
+	assert.equal(wantsGradient({ usage, resets: 2, resetExpiresAt: NOW + 2 * day }, NOW), false);
+	assert.equal(wantsGradient({ usage, resets: 2, resetExpiresAt: NOW + day }, NOW), true);
+	const nextReset = { from: at(2), through: at(8), kind: "reset" as const };
+	assert.equal(wantsGradient({ usage, nextReset }, at(1)), true);
+	assert.equal(wantsGradient({ usage, nextReset }, at(9)), false);
 });
 
 test("the next announced reset sits after the banked resets in local time", () => {

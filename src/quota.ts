@@ -142,6 +142,12 @@ const two = (value: number) => String(value).padStart(2, "0");
 const localDay = (ms: number) => { const date = new Date(ms); return `${two(date.getMonth() + 1)}-${two(date.getDate())}`; };
 const localTime = (ms: number) => { const date = new Date(ms); return `${two(date.getHours())}:${two(date.getMinutes())}`; };
 
+/** Whether any segment on the line uses the moving gradient at `now`, so the widget must animate. */
+export function wantsGradient(view: QuotaView, now = Date.now()): boolean {
+	if (view.nextReset && view.nextReset.through >= now) return true;
+	return Boolean(view.resets) && (view.resetExpiresAt ?? Infinity) - now <= EMPHASIS_AT_MS;
+}
+
 /** Local-time reset window, e.g. "12-20 02:00–08:00" or "12-20 23:00–12-21 01:00". */
 export function formatResetWindow(from: number, through: number): string {
 	const start = `${localDay(from)} ${localTime(from)}`;
