@@ -27,7 +27,7 @@ official OpenAI schedule; the actual reset still depends on your own Codex quota
 ## Install
 
 ```bash
-pi install git:github.com/fyang93/pi-codex-plan
+pi install git:github.com/norepfy/pi-codex-plan
 ```
 
 Requires a ChatGPT login through **`openai-codex`**: run `/login` and select **OpenAI Codex (legacy)**

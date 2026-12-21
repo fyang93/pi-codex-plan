@@ -22,7 +22,7 @@ Codex │ 5h 2h30m ━━━━━━━━━━━━━━━━━━ 12% �
 ## 安装
 
 ```bash
-pi install git:github.com/fyang93/pi-codex-plan
+pi install git:github.com/norepfy/pi-codex-plan
 ```
 
 需要先通过 **`openai-codex`** 登录 ChatGPT：在 pi 里运行 `/login`，选择 **OpenAI Codex (legacy)**（即 `openai-codex` provider）。未登录此通道时，额度栏不显示。

@@ -1,5 +1,6 @@
 {
 	"name": "pi-codex-plan",
+	"private": true,
 	"version": "0.2.0",
 	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
@@ -15,11 +16,15 @@
 	],
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/fyang93/pi-codex-plan.git"
+		"url": "git+https://github.com/norepfy/pi-codex-plan.git"
 	},
-	"homepage": "https://github.com/fyang93/pi-codex-plan#readme",
+	"homepage": "https://github.com/norepfy/pi-codex-plan#readme",
 	"bugs": {
-		"url": "https://github.com/fyang93/pi-codex-plan/issues"
+		"url": "https://github.com/norepfy/pi-codex-plan/issues"
+	},
+	"files": ["src", "README.zh-CN.md"],
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
 	},
 	"pi": {
 		"extensions": [
