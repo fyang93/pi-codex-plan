@@ -27,20 +27,27 @@ test("uses remaining cents, not issued credit, spent amount, or inactive rows; r
 test("zero, unknown, expiring and expired are distinct, including on a cached view", () => {
 	const grants = parseGrants(table, benefit, now)!;
 	const credits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.equal(apiSegment(benefit, now).plain, "API ? exp 12-24 14:51");
-	assert.match(apiSegment({ ...benefit, snapshot: { checkedAt: now, grants: [] } }, now).plain, /API \$0.00 as of/);
+	assert.equal(apiSegment(benefit, now).plain, "API credits ? exp 12-24 14:51");
+	assert.match(apiSegment({ ...benefit, snapshot: { checkedAt: now, grants: [] } }, now).plain, /API credits \$0.00 as of/);
 	const color = (at: number) => apiSegment(credits, at).paint({ ...paint, fg: c => c }, 0);
 	assert.equal(color(now), "warning");
 	assert.equal(color(benefit.expiresAt - 86_400_000), "error");
-	assert.equal(apiSegment(credits, now).plain, "API $61.05 as of 12-22 14:00 exp 12-24 14:51");
-	assert.equal(apiSegment(credits, benefit.expiresAt).plain, "API period expired");
+	assert.equal(apiSegment(credits, now).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
+	assert.equal(apiSegment(credits, benefit.expiresAt).plain, "Credits expired");
+});
+
+test("the bar shows just the snapshot amount and date, dropping the date on narrow screens", () => {
+	const grants = [{ cents: 10000, expiresAt: benefit.expiresAt }];
+	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+	assert.equal(renderQuota({ apiCredits }, 120, paint, now)[0], "Codex │ Credits ~$100 (12/24)");
+	assert.equal(renderQuota({ apiCredits }, 13, paint, now)[0], "Credits ~$100");
 });
 
 test("groups the next expiry and omits expired grants without dropping later grants", () => {
 	const grants = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.equal(apiSegment(apiCredits, now).plain, "API $62.10 as of 12-22 14:00 $1.05 exp 12-23");
-	assert.equal(apiSegment(apiCredits, now + 86_400_000).plain, "API $61.05 as of 12-22 14:00 exp 12-24 14:51");
+	assert.equal(apiSegment(apiCredits, now).plain, "API credits $62.10 as of 12-22 14:00 $1.05 exp 12-23");
+	assert.equal(apiSegment(apiCredits, now + 86_400_000).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
 	const usage = { rate_limit: { primary_window: { used_percent: 66, limit_window_seconds: 604_800 } } };
 	for (let width = 1; width <= 145; width++) {
 		const [line] = renderQuota({ apiCredits, usage, resets: 1 }, width, paint, now);

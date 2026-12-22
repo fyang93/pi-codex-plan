@@ -166,25 +166,26 @@ export function formatResetWindow(from: number, through: number): string {
 const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
 
 /** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
-export function apiSegment(credits: ApiCredits, now: number, compact = false): Segment {
+export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "compact" = "details"): Segment {
 	const { snapshot, expiresAt } = credits;
-	if (expiresAt <= now) return textSegment("API period expired", "error");
-	let label = "API ?";
+	if (expiresAt <= now) return textSegment("Credits expired", "error");
+	let label = mode === "details" ? "API credits ?" : "Credits ?";
 	let next = expiresAt;
 	if (snapshot) {
 		const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
 		const total = active.reduce((sum, g) => sum + g.cents, 0);
 		next = Math.min(...active.map(g => g.expiresAt ?? Infinity));
 		const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
-		label = compact ? `API ${usd(total)} ${formatDuration(now - snapshot.checkedAt)} ago`
-			: `API ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`;
+		label = mode === "details" ? `API credits ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`
+			: `Credits ~${usd(total).replace(/\.00$/, "")}`;
 		if (!total) return textSegment(label, "dim");
 		if (!Number.isFinite(next)) return textSegment(label, "muted");
-		if (expiring < total && !compact) label += " " + usd(expiring);
+		if (expiring < total && mode === "details") label += " " + usd(expiring);
 	}
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
-	if (compact) return textSegment(label, color);
+	if (mode === "compact") return textSegment(label, color);
+	if (mode === "bar") return textSegment(`${label} (${localDay(next).replace("-", "/")})`, color);
 	const time = next === expiresAt ? " " + localTime(next) : "";
 	return textSegment(`${label} exp ${localDay(next)}${time}`, color);
 }
@@ -194,7 +195,7 @@ function segmentsFor(view: QuotaView, detail: Detail, now: number, api?: Segment
 	if (detail.title) segments.push({ plain: "Codex", paint: (paint) => paint.bold(paint.codexTitle?.() ?? paint.fg("text", "Codex")) });
 	if (view.error) segments.push(textSegment(view.error, "dim"));
 	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
-	if (api && detail.api !== "hidden") segments.push(detail.api === "compact" ? apiSegment(view.apiCredits!, now, true) : api);
+	if (api && detail.api !== "hidden") segments.push(detail.api === "compact" ? apiSegment(view.apiCredits!, now, "compact") : api);
 	if (detail.resets && view.resets) {
 		const remaining = (view.resetExpiresAt ?? Infinity) - now;
 		const text = `${view.resets} reset${view.resets === 1 ? "" : "s"}`;
@@ -226,7 +227,7 @@ const minWidth = (segments: Segment[]) => textWidth(segments) + barCount(segment
  */
 export function renderQuota(view: QuotaView, width: number, paint: Paint, now = Date.now()): string[] {
 	const error = view.error && [...view.error];
-	const api = view.apiCredits && apiSegment(view.apiCredits, now);
+	const api = view.apiCredits && apiSegment(view.apiCredits, now, "bar");
 	let segments: Segment[] = [];
 	for (const detail of DETAILS) {
 		const candidate = segmentsFor(view, detail, now, api);
