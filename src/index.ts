@@ -11,7 +11,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
+import { linkedBenefit, parseGrants, readCredits, saveCredits } from "./credits.ts";
+import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
 import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
@@ -127,7 +128,7 @@ async function api<T>(auth: CodexAuth, path: string, init?: RequestInit): Promis
 	const response = await fetch(`${BACKEND}${path}`, {
 		...init,
 		headers,
-		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+		signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	});
 
 	if (!response.ok) {
@@ -210,11 +211,18 @@ export default function (pi: ExtensionAPI) {
 			api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits"),
 			resetCalendar.refresh("codex-resets", CALENDAR_MIN_INTERVAL_MS, fetchCodexCalendar),
 		]);
+		let apiCredits: QuotaView["apiCredits"];
+		if (auth.accountId && usage.status === "fulfilled" && usage.value.account_id === auth.accountId) {
+			const signal = AbortSignal.timeout(5_000);
+			const benefit = await linkedBenefit(auth.accountId, path => api(auth, path, { redirect: "error", signal }))
+				.catch(() => undefined);
+			if (benefit) apiCredits = await readCredits(auth.accountId, benefit);
+		}
 		const available = credits.status === "fulfilled"
 			? (credits.value.credits ?? []).filter((credit) => credit.status === "available")
 			: undefined;
 		return { view: {
-			...previous,
+			apiCredits,
 			usage: usage.status === "fulfilled" ? usage.value : previous.usage,
 			resets: available ? available.length : previous.resets,
 			resetExpiresAt: available ? Math.min(...available.map(expiryMs)) : previous.resetExpiresAt,
@@ -293,9 +301,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("codex", {
-		description: "Codex plan: refresh limits, redeem a reset, or toggle fast mode",
+		description: "Codex plan: refresh limits, import API credits, redeem a reset, or toggle fast mode",
 		getArgumentCompletions: (prefix: string) => {
 			const items = [
+				{ value: "credits", label: "credits", description: "Import API credit balances from OpenAI Credit Grants" },
 				{ value: "fast", label: "fast", description: "Toggle priority processing (may cost more)" },
 				{ value: "reset", label: "reset", description: "List banked resets and redeem one" },
 			].filter((item) => item.value.startsWith(prefix));
@@ -323,13 +332,38 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
-				if (command !== "reset") {
+			if (command !== "reset") {
 				await refreshNow(ctx);
 				if (!hasLogin) {
 					ctx.ui.notify("pi is not logged in to a ChatGPT (Codex) account. Run /login and pick ChatGPT.", "error");
 					return;
 				}
-				ctx.ui.notify(`Codex ${view.usage?.plan_type ?? ""} limits refreshed; ${view.resets ?? 0} banked reset(s).`, "info");
+				if (command === "credits") {
+					const account = view.usage?.account_id;
+					const benefit = view.apiCredits;
+					if (!ctx.hasUI || !account || !benefit || benefit.expiresAt <= Date.now()) {
+						ctx.ui.notify("No verified linked API benefit in this session.", "warning");
+						return;
+					}
+					const url = "https://platform.openai.com/settings/organization/billing/credit-grants?with_org=" + benefit.org;
+					ctx.ui.notify(url, "info");
+					const input = await ctx.ui.editor("Paste Credit Grants table including header (not an API key)");
+					if (!input?.trim()) return;
+					const grants = parseGrants(input, benefit, Date.now());
+					if (!grants) {
+						ctx.ui.notify("Could not verify the USD table. Copy from Received through the last row.", "warning");
+						return;
+					}
+					try {
+						await saveCredits(account, benefit, grants);
+					} catch {
+						ctx.ui.notify("Could not save the API credit snapshot.", "error");
+						return;
+					}
+					await refreshNow(ctx);
+				}
+				const balance = view.apiCredits ? " " + apiSegment(view.apiCredits, Date.now()).plain : "";
+				ctx.ui.notify(`Codex ${view.usage?.plan_type ?? ""} limits refreshed; ${view.resets ?? 0} banked reset(s).${balance}`, "info");
 				return;
 			}
 

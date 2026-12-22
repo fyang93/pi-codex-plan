@@ -3,6 +3,8 @@
  * post-redeem countdown. Pure rendering, so it can be tested without pi.
  */
 
+import type { ApiCredits } from "./credits.ts";
+
 export interface RateLimitWindow {
 	used_percent?: number;
 	limit_window_seconds?: number;
@@ -12,6 +14,7 @@ export interface RateLimitWindow {
 
 export interface UsageResponse {
 	plan_type?: string;
+	account_id?: string;
 	rate_limit?: {
 		primary_window?: RateLimitWindow | null;
 		secondary_window?: RateLimitWindow | null;
@@ -30,6 +33,7 @@ export interface ResetAnnouncement {
 
 export interface QuotaView {
 	usage?: UsageResponse;
+	apiCredits?: ApiCredits;
 	/** Banked resets still available. */
 	resets?: number;
 	/** Earliest available reset expiry, in epoch milliseconds. */
@@ -98,6 +102,7 @@ interface Detail {
 	bar: boolean;
 	resetTime: boolean;
 	resets: boolean;
+	api?: "compact" | "hidden";
 	/** Next announced reset; dropped before the banked reset count. */
 	nextReset: boolean;
 	/** Windows shown, longest last: 2 is 5h and Week, 1 is Week alone. */
@@ -112,7 +117,9 @@ const DETAILS: Detail[] = [
 	{ title: false, bar: false, resetTime: false, resets: true, nextReset: true, windows: 2 },
 	{ title: false, bar: false, resetTime: false, resets: true, nextReset: false, windows: 2 },
 	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2 },
-	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 1 },
+	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2, api: "compact" },
+	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 2, api: "hidden" },
+	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 1, api: "hidden" },
 ];
 
 /** pi-sub-bar's default window: bold title, plain reset time, a heavy bar, the used percent. */
@@ -156,11 +163,38 @@ export function formatResetWindow(from: number, through: number): string {
 	return `${start}–${end}`;
 }
 
-function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
+const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
+
+/** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
+export function apiSegment(credits: ApiCredits, now: number, compact = false): Segment {
+	const { snapshot, expiresAt } = credits;
+	if (expiresAt <= now) return textSegment("API period expired", "error");
+	let label = "API ?";
+	let next = expiresAt;
+	if (snapshot) {
+		const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
+		const total = active.reduce((sum, g) => sum + g.cents, 0);
+		next = Math.min(...active.map(g => g.expiresAt ?? Infinity));
+		const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
+		label = compact ? `API ${usd(total)} ${formatDuration(now - snapshot.checkedAt)} ago`
+			: `API ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`;
+		if (!total) return textSegment(label, "dim");
+		if (!Number.isFinite(next)) return textSegment(label, "muted");
+		if (expiring < total && !compact) label += " " + usd(expiring);
+	}
+	const remaining = next - now;
+	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
+	if (compact) return textSegment(label, color);
+	const time = next === expiresAt ? " " + localTime(next) : "";
+	return textSegment(`${label} exp ${localDay(next)}${time}`, color);
+}
+
+function segmentsFor(view: QuotaView, detail: Detail, now: number, api?: Segment): Segment[] {
 	const segments: Segment[] = [];
 	if (detail.title) segments.push({ plain: "Codex", paint: (paint) => paint.bold(paint.codexTitle?.() ?? paint.fg("text", "Codex")) });
 	if (view.error) segments.push(textSegment(view.error, "dim"));
 	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
+	if (api && detail.api !== "hidden") segments.push(detail.api === "compact" ? apiSegment(view.apiCredits!, now, true) : api);
 	if (detail.resets && view.resets) {
 		const remaining = (view.resetExpiresAt ?? Infinity) - now;
 		const text = `${view.resets} reset${view.resets === 1 ? "" : "s"}`;
@@ -192,8 +226,16 @@ const minWidth = (segments: Segment[]) => textWidth(segments) + barCount(segment
  */
 export function renderQuota(view: QuotaView, width: number, paint: Paint, now = Date.now()): string[] {
 	const error = view.error && [...view.error];
-	const segments = DETAILS.map((detail) => segmentsFor(view, detail, now)).find((candidate) => minWidth(candidate) <= width)
-		?? (error && width > 1 ? [textSegment(`${error.slice(0, width - 1).join("")}…`, "dim")] : []);
+	const api = view.apiCredits && apiSegment(view.apiCredits, now);
+	let segments: Segment[] = [];
+	for (const detail of DETAILS) {
+		const candidate = segmentsFor(view, detail, now, api);
+		if (minWidth(candidate) <= width) {
+			segments = candidate;
+			break;
+		}
+	}
+	if (!segments.length && error && width > 1) segments = [textSegment(`${error.slice(0, width - 1).join("")}…`, "dim")];
 	const bars = barCount(segments);
 	const barWidth = bars ? Math.max(MIN_BAR, Math.floor((width - textWidth(segments)) / bars)) : 0;
 	const line = segments.map((segment) => segment.paint(paint, barWidth)).join(paint.fg("dim", DIVIDER));

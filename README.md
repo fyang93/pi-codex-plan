@@ -42,9 +42,21 @@ endpoints used here. Keep the `openai-codex` login for quota queries and reset r
 
 | Command | What it does |
 |---|---|
-| `/codex` | Refresh the limits now |
+| `/codex` | Refresh limits and API benefit expiry; show the last imported balance |
+| `/codex credits` | Import the linked organization’s USD Credit Grants table (not an API key) |
 | `/codex fast` | Toggle priority processing globally (off by default); the setting is restored on startup. The Codex label animates in color when enabled. Supported OpenAI/Codex Responses models may consume more credits or incur higher API charges. |
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
+
+**API credits**: ChatGPT supplies the subscription expiry, not the remaining balance. Run `/codex credits`,
+verify the organization on [Credit Grants](https://platform.openai.com/settings/organization/billing/credit-grants),
+then paste the English USD table from the `Received` header through the last row into the editor.
+Only amounts, expiries, import time and a hash of the account, organization and period are saved in the import file.
+**Not a live balance**: reimport after spending. `as of` marks the import time; `?` means no matching snapshot.
+
+`API $61.05 as of 12-22 14:00 exp 12-24 14:51` shows the last balance and next expiration in local time.
+A partial expiration has its own amount before `exp`. It turns amber within seven days and red within one day.
+Other grants with date-only expiries stop counting at local midnight on that date. A different account, organization
+or benefit period never inherits the snapshot.
 
 The limits refresh every five minutes and after each turn (at most once a minute). All open pi sessions
 share one snapshot (`codex-plan-usage.json` in the pi agent directory, guarded by a lock file), so running
@@ -66,11 +78,12 @@ public reset calendar anonymously:
 | Endpoint | Used for |
 |---|---|
 | `GET /backend-api/wham/usage` | Rate-limit windows |
+| `GET /backend-api/product-account-links/accounts/{id}` and its `/benefits/chatgpt_api_credits_promo` | Linked organization and API benefit expiry |
 | `GET /backend-api/wham/rate-limit-reset-credits` | Banked resets |
 | `POST /backend-api/wham/rate-limit-reset-credits/consume` | Redeem one reset |
 | `GET https://aihot.news/api/v1/codex-resets/recent` | Next announced reset (no auth, gzip required, 10-minute cadence, ETag) |
 
-These are the private endpoints the official Codex CLI uses; OpenAI can change them at any time.
+These are private ChatGPT endpoints; OpenAI can change them at any time.
 
 Banked resets expire 30 days after they are granted. `nothing_to_reset` means your quota is not limited right now
 and no reset was spent. The bar style follows [pi-sub-bar](https://github.com/marckrenn/pi-sub-bar).

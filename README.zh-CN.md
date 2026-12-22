@@ -33,9 +33,14 @@ pi install git:github.com/norepfy/pi-codex-plan
 
 | 命令 | 作用 |
 |---|---|
-| `/codex` | 立即刷新额度 |
+| `/codex` | 刷新套餐额度、API 权益到期时间并显示上次导入的余额 |
+| `/codex credits` | 导入关联组织的 API 额度发放表（不是 API Key） |
 | `/codex fast` | 切换全局快速模式（默认关闭），设置会在下次启动时恢复；启用时 Codex 字样会显示彩色动效。仅对支持优先处理的 OpenAI/Codex Responses 模型生效，可能消耗更多额度或产生更高的 API 费用。 |
 | `/codex reset` | 列出重置卡（最快过期的在前）并兑换一张 |
+
+**API 额度**：ChatGPT 只提供订阅权益期限，不能用月度发放额代替剩余金额。运行 `/codex credits`，核对 [Credit Grants](https://platform.openai.com/settings/organization/billing/credit-grants) 所属组织，复制英文美元表格（从 `Received` 表头到最后一行）到弹出的编辑框。只保存金额、期限、导入时间和账号/组织/周期标识的哈希，不保存原文。**余额不是实时的**，有 API 消耗后需重新导入；`as of` 是导入时间，`?` 表示本期未导入。
+
+`API $61.05 as of 12-22 14:00 exp 12-24 14:51` 表示上次核对的余额和最近到期时间（本机时区）。如只有部分到期，`exp` 前会另列该金额。7 天内变黄，24 小时内变红。只有日期、没有确切时间的其他批次从到期日零点起不再计入；切换账号、组织或权益周期后不沿用旧余额。
 
 额度每 5 分钟刷新一次，每轮对话结束后也会刷新（最多每分钟一次）。所有打开的 pi 会话共用一份快照（pi agent 目录下的 `codex-plan-usage.json`，由锁文件保护），所以同时开多个会话也不会比单个会话多发请求。`/codex` 总是直接查询后端。兑换前需要确认，**默认选项是取消**，因为兑换会用掉这张卡。
 
@@ -49,11 +54,12 @@ AIHOT 日历同样共用一份快照（`codex-plan-aihot.json`），最多每 10
 | 接口 | 用途 |
 |---|---|
 | `GET /backend-api/wham/usage` | 速率限制窗口 |
+| `GET /backend-api/product-account-links/accounts/{id}` 及其 `/benefits/chatgpt_api_credits_promo` | 核实关联组织与 API 订阅权益期限 |
 | `GET /backend-api/wham/rate-limit-reset-credits` | 重置卡 |
 | `POST /backend-api/wham/rate-limit-reset-credits/consume` | 兑换一张重置卡 |
 | `GET https://aihot.news/api/v1/codex-resets/recent` | 下一次已公布的重置（无鉴权，须开 gzip，10 分钟一次，ETag） |
 
-这些是官方 Codex CLI 使用的私有接口，OpenAI 随时可能修改。兑换重置卡会立刻恢复额度，但不会推迟原来的周重置时间（`Week` 窗口的重置倒计时会如实反映）。
+这些是 ChatGPT 的私有接口，OpenAI 随时可能修改。兑换重置卡会立刻恢复额度，但不会推迟原来的周重置时间（`Week` 窗口的重置倒计时会如实反映）。
 
 重置卡在发放 30 天后过期。返回 `nothing_to_reset` 表示当前额度没有受限，不会消耗重置卡。额度栏的样式参考了 [pi-sub-bar](https://github.com/marckrenn/pi-sub-bar)。本项目与 OpenAI 无关。
 

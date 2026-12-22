@@ -45,7 +45,7 @@ async function setup(t: TestContext) {
 	t.mock.method(globalThis, "clearInterval", () => {});
 	const settle = () => new Promise(resolve => setTimeout(resolve, 30));
 	// Each call is one pi session; all of them share the agent directory, the clock and the backend.
-	const session = () => {
+	const session = (paste?: string) => {
 		const handlers = new Map();
 		const commands = new Map();
 		extension({
@@ -62,6 +62,7 @@ async function setup(t: TestContext) {
 			setWidget: (_key: string, factory: any) => {
 				widget = factory?.({ requestRender: () => { renders++; } })?.render(160);
 			},
+			editor: async () => paste,
 			notify: (message: string) => notifications.push(message),
 		} };
 		return {
@@ -92,6 +93,48 @@ async function setup(t: TestContext) {
 		refreshes: () => fetchMock.mock.calls.filter((call) => String(call.arguments[0]).startsWith("https://chatgpt.com/")).length / 2,
 	};
 }
+
+test("imports only the linked period, shares the timestamp, and clears on org change or query failure", async t => {
+	const app = await setup(t);
+	let org = "org-1";
+	let expires = "2026-11-24T12:00:00Z";
+	let failed = false;
+	let links = 0;
+	app.respond((url) => {
+		if (url.includes("/benefits/")) {
+			if (failed) return new Response("", { status: 403 });
+			return Response.json({ benefit: { currency: "USD", expires_at: expires, period_credit_amount_usd: "100" } });
+		}
+		if (url.includes("/product-account-links/")) {
+			links++;
+			return Response.json({ links: [{ source_account_id: "acct", destination_type: "api_org", state: "active", destination_account_id: org }] });
+		}
+		if (url.endsWith("/wham/usage")) return Response.json({ account_id: "acct", credits: { balance: "0" } });
+		return Response.json({ credits: [] });
+	});
+	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
+	await s.start();
+	assert.match(s.widget()![0], /API \? exp/);
+	await s.command("credits");
+	assert.match(s.widget()![0], /API \$73.25 as of/);
+	const count = links;
+	const second = app.session();
+	await second.start();
+	assert.equal(links, count);
+	assert.equal(second.widget()![0], s.widget()![0]);
+	const saved = await readFile(join(app.dir, "codex-plan-api-credits.json"), "utf8");
+	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
+	org = "org-2";
+	await second.command();
+	assert.match(second.widget()![0], /API \? exp/);
+	org = "org-1";
+	expires = "2026-12-24T12:00:00Z";
+	await second.command();
+	assert.match(second.widget()![0], /API \? exp/);
+	failed = true;
+	await s.command();
+	assert.doesNotMatch(s.widget()![0], /API|73.25|login expired/);
+});
 
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {
 	const app = await setup(t);
