@@ -197,10 +197,24 @@ export default function (pi: ExtensionAPI) {
 			// Any gradient on the line (fast title, announced reset, or a reset expiring within a day) ticks the bands.
 			const timer = fast || wantsGradient(view, start) ? setInterval(() => tui.requestRender(), 50) : undefined;
 			timer?.unref?.();
+			// Keep idle countdowns current without fetching usage or duplicating the animation loop.
+			let tick: ReturnType<typeof setTimeout> | undefined;
+			const deadline = view.apiCredits?.expiresAt;
+			const schedule = () => {
+				if (timer || !deadline) return;
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) return;
+				tick = setTimeout(() => {
+					tui.requestRender();
+					schedule();
+				}, Math.min(remaining, remaining % 60_000 + 1));
+				tick.unref?.();
+			};
+			schedule();
 			return {
 				render: (width: number) => renderQuota(view, width, style),
 				invalidate: () => {},
-				dispose: () => clearInterval(timer),
+				dispose: () => { clearInterval(timer); clearTimeout(tick); },
 			};
 		}, { placement: "belowEditor" });
 	};

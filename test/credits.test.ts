@@ -36,10 +36,16 @@ test("zero, unknown, expiring and expired are distinct, including on a cached vi
 	assert.equal(apiSegment(credits, benefit.expiresAt).plain, "Credits expired");
 });
 
-test("the bar shows just the snapshot amount and date, dropping the date on narrow screens", () => {
+test("the credit countdown follows quota durations and disappears on narrow screens", () => {
 	const grants = [{ cents: 10000, expiresAt: benefit.expiresAt }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.equal(renderQuota({ apiCredits }, 120, paint, now)[0], "Codex │ Credits ~$100 (12/24)");
+	const line = (remaining: number) => renderQuota({ apiCredits }, 120, paint, benefit.expiresAt - remaining)[0];
+	assert.equal(renderQuota({ apiCredits }, 120, paint, now)[0], "Codex │ Credits ~$100 (2d)");
+	assert.equal(line(46 * 3600_000), "Codex │ Credits ~$100 (1d22h)");
+	assert.equal(line(150 * 60_000), "Codex │ Credits ~$100 (2h30m)");
+	assert.equal(line(60_000), "Codex │ Credits ~$100 (1m)");
+	assert.equal(line(59_999), "Codex │ Credits ~$100 (<1m)");
+	assert.equal(line(0), "Codex │ Credits expired");
 	assert.equal(renderQuota({ apiCredits }, 13, paint, now)[0], "Credits ~$100");
 });
 
@@ -47,7 +53,7 @@ test("only the expiration is highlighted, and a partial amount is never mistaken
 	const grants = [{ cents: 10000, expiresAt: benefit.expiresAt }, { cents: 5000, expiresAt: null }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
 	const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
-	assert.match(renderQuota({ apiCredits }, 90, tagged, now)[0], /<muted>Credits ~\$150 <warning>\(\$100 exp 12\/24\)$/);
+	assert.match(renderQuota({ apiCredits }, 90, tagged, now)[0], /<muted>Credits ~\$150 <warning>\(\$100 in 2d\)$/);
 	grants.shift();
 	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ Credits ~$50");
 });

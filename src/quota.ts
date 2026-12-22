@@ -184,14 +184,17 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 		if (!Number.isFinite(next)) return textSegment(label, "muted");
 		if (expiring < total) {
 			if (mode === "details") label += " " + usd(expiring);
-			else partial = shortUsd(expiring) + " exp ";
+			else partial = shortUsd(expiring) + (next === expiresAt ? " in " : " exp ");
 		}
 	}
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
 	if (mode === "compact") return textSegment(label, "muted");
 	if (mode === "bar") {
-		const expiry = `(${partial}${localDay(next).replace("-", "/")})`;
+		// Only the subscription grant has an exact deadline; other grants have a date only.
+		const when = next !== expiresAt ? localDay(next).replace("-", "/")
+			: remaining < 60_000 ? "<1m" : formatDuration(remaining);
+		const expiry = `(${partial}${when})`;
 		return {
 			plain: `${label} ${expiry}`,
 			paint: paint => paint.fg("muted", label) + " " + paint.fg(color, expiry),

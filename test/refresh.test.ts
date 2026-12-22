@@ -97,7 +97,7 @@ async function setup(t: TestContext) {
 test("imports only the linked period, shares the timestamp, and clears on org change or query failure", async t => {
 	const app = await setup(t);
 	let org = "org-1";
-	let expires = "2026-11-24T12:00:00Z";
+	let expires = "2026-11-24T12:00:47Z";
 	let failed = false;
 	let links = 0;
 	app.respond((url) => {
@@ -114,9 +114,9 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	});
 	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
 	await s.start();
-	assert.match(s.widget()![0], /Credits \? \(11\/24\)/);
+	assert.match(s.widget()![0], /Credits \? \(14d12h\)/);
 	await s.command("credits");
-	assert.match(s.widget()![0], /Credits ~\$73\.25 \(11\/24\)$/);
+	assert.match(s.widget()![0], /Credits ~\$73\.25 \(14d12h\)$/);
 	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
 	const count = links;
 	const second = app.session();
@@ -127,11 +127,11 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
 	org = "org-2";
 	await second.command();
-	assert.match(second.widget()![0], /Credits \? \(11\/24\)/);
+	assert.match(second.widget()![0], /Credits \? \(14d12h\)/);
 	org = "org-1";
-	expires = "2026-12-24T12:00:00Z";
+	expires = "2026-12-24T12:00:47Z";
 	await second.command();
-	assert.match(second.widget()![0], /Credits \? \(12\/24\)/);
+	assert.match(second.widget()![0], /Credits \? \(44d12h\)/);
 	failed = true;
 	await s.command();
 	assert.doesNotMatch(s.widget()![0], /Credits|73.25|login expired/);
