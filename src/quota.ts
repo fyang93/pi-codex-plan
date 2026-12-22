@@ -164,6 +164,7 @@ export function formatResetWindow(from: number, through: number): string {
 }
 
 const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
+const shortUsd = (cents: number) => usd(cents).replace(/\.00$/, "");
 
 /** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
 export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "compact" = "details"): Segment {
@@ -171,21 +172,31 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 	if (expiresAt <= now) return textSegment("Credits expired", "error");
 	let label = mode === "details" ? "API credits ?" : "Credits ?";
 	let next = expiresAt;
+	let partial = "";
 	if (snapshot) {
 		const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
 		const total = active.reduce((sum, g) => sum + g.cents, 0);
 		next = Math.min(...active.map(g => g.expiresAt ?? Infinity));
 		const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
 		label = mode === "details" ? `API credits ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`
-			: `Credits ~${usd(total).replace(/\.00$/, "")}`;
+			: `Credits ~${shortUsd(total)}`;
 		if (!total) return textSegment(label, "dim");
 		if (!Number.isFinite(next)) return textSegment(label, "muted");
-		if (expiring < total && mode === "details") label += " " + usd(expiring);
+		if (expiring < total) {
+			if (mode === "details") label += " " + usd(expiring);
+			else partial = shortUsd(expiring) + " exp ";
+		}
 	}
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
-	if (mode === "compact") return textSegment(label, color);
-	if (mode === "bar") return textSegment(`${label} (${localDay(next).replace("-", "/")})`, color);
+	if (mode === "compact") return textSegment(label, "muted");
+	if (mode === "bar") {
+		const expiry = `(${partial}${localDay(next).replace("-", "/")})`;
+		return {
+			plain: `${label} ${expiry}`,
+			paint: paint => paint.fg("muted", label) + " " + paint.fg(color, expiry),
+		};
+	}
 	const time = next === expiresAt ? " " + localTime(next) : "";
 	return textSegment(`${label} exp ${localDay(next)}${time}`, color);
 }
