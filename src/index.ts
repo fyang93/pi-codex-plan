@@ -106,10 +106,10 @@ async function readAuth(): Promise<CodexAuth> {
  * under pi's credential lock. Fall back to the stored credential when the registry is unavailable
  * or a refresh fails; the backend's 401/403 remains the authoritative rejection.
  */
-async function resolveAuth(ctx: ExtensionContext): Promise<CodexAuth> {
+async function resolveAuth(registry: ExtensionContext["modelRegistry"]): Promise<CodexAuth> {
 	const stored = await readAuth();
 	try {
-		const resolved = await ctx.modelRegistry?.getProviderAuth("openai-codex");
+		const resolved = await registry?.getProviderAuth("openai-codex");
 		const access = resolved?.auth?.apiKey;
 		if (access) return { access, accountId: accessAccountId(access) ?? stored.accountId, expires: stored.expires };
 	} catch {
@@ -161,6 +161,8 @@ function soonestFirst(credits: ResetCredit[]): ResetCredit[] {
 }
 
 export default function (pi: ExtensionAPI) {
+	// Each replacement gets a fresh extension instance; pending requests can outlive this one.
+	let closed = false;
 	let fast = false;
 	pi.on("before_provider_request", ({ payload }, { model }) => {
 		if (!fast || !model || !payload || typeof payload !== "object" || Array.isArray(payload)) return;
@@ -180,24 +182,32 @@ export default function (pi: ExtensionAPI) {
 	// AIHOT's reset calendar is account-independent and polled at most every 10 minutes.
 	const resetCalendar = sharedRefresh<CalendarView>("codex-plan-aihot");
 
-	const paint = (ctx: ExtensionContext, start = Date.now()): Paint => ({
-		fg: (color, text) => ctx.ui.theme.fg(color, text),
-		bold: (text) => ctx.ui.theme.bold(text),
+	const paint = (theme: ExtensionContext["ui"]["theme"], start = Date.now()): Paint => ({
+		fg: (color, text) => theme.fg(color, text),
+		bold: (text) => theme.bold(text),
 		gradient: (text) => gradientText(text, Date.now() - start),
 	});
 
 	/** The plan line below the editor; hidden while pi is not logged in to ChatGPT. */
 	const render = (ctx: ExtensionContext, show: boolean) => {
+		if (closed) return;
 		if (!show) {
 			ctx.ui.setWidget(WIDGET_KEY, undefined);
 			return;
 		}
 		ctx.ui.setWidget(WIDGET_KEY, (tui) => {
 			const start = Date.now();
-			const style = paint(ctx, start);
+			const style = paint(ctx.ui.theme, start);
 			if (fast) style.codexTitle = () => gradientText("Codex", Date.now() - start);
 			// Any gradient on the line (fast title, announced reset, or a reset expiring within a day) ticks the bands.
-			const timer = fast || wantsGradient(view, start) ? setInterval(() => tui.requestRender(), 50) : undefined;
+			const redraw = () => {
+				try {
+					if (!closed && !disposed) tui.requestRender();
+				} catch {
+					dispose();
+				}
+			};
+			const timer = fast || wantsGradient(view, start) ? setInterval(redraw, 50) : undefined;
 			timer?.unref?.();
 			// Keep idle countdowns current without fetching usage or duplicating the animation loop.
 			let tick: ReturnType<typeof setTimeout> | undefined;
@@ -205,22 +215,36 @@ export default function (pi: ExtensionAPI) {
 			const visible = view.apiCredits?.verified && !view.apiCredits.stale ? view : { ...view, apiCredits: undefined };
 			const deadline = visible.apiCredits?.snapshot
 				? Math.min(visible.apiCredits.expiresAt, visible.apiCredits.snapshot.checkedAt + 6 * 60_000) : undefined;
+			let disposed = false;
+			const dispose = () => {
+				disposed = true;
+				clearInterval(timer);
+				clearTimeout(tick);
+			};
 			const schedule = () => {
-				if (timer || !deadline) return;
+				if (closed || disposed || timer || !deadline) return;
 				const remaining = deadline - Date.now();
 				if (remaining <= 0) return;
 				tick = setTimeout(() => {
-					tui.requestRender();
+					redraw();
 					schedule();
 				}, Math.min(remaining, remaining % 60_000 + 1));
 				tick.unref?.();
 			};
 			schedule();
 			return {
-				render: (width: number) => renderQuota(deadline && deadline <= Date.now()
-					? { ...visible, apiCredits: undefined } : visible, width, style),
+				render: (width: number) => {
+					if (closed || disposed) return [];
+					try {
+						return renderQuota(deadline && deadline <= Date.now()
+							? { ...visible, apiCredits: undefined } : visible, width, style);
+					} catch {
+						dispose();
+						return [];
+					}
+				},
 				invalidate: () => {},
-				dispose: () => { clearInterval(timer); clearTimeout(tick); },
+				dispose,
 			};
 		}, { placement: "belowEditor" });
 	};
@@ -259,9 +283,11 @@ export default function (pi: ExtensionAPI) {
 	 * backend if no pi session has done so within `minAge`; otherwise the shared snapshot is shown.
 	 */
 	const refresh = (ctx: ExtensionContext, minAge = AFTER_TURN_MIN_MS) => {
+		if (closed) return;
 		refreshing ??= (async () => {
 			try {
 				hasLogin = await loggedIn();
+				if (closed) return;
 				if (!hasLogin) {
 					view = {};
 					shared.forget();
@@ -270,7 +296,8 @@ export default function (pi: ExtensionAPI) {
 				}
 				let auth: CodexAuth;
 				try {
-					auth = await resolveAuth(ctx);
+					auth = await resolveAuth(ctx.modelRegistry);
+					if (closed) return;
 				} catch {
 					view = {};
 					shared.forget();
@@ -281,6 +308,7 @@ export default function (pi: ExtensionAPI) {
 				// instead of reusing a cached "login expired" error for the same account.
 				const result = await shared.refresh(accountKey(`balance-v4\n${auth.accountId ?? ""}\n${auth.access}`), minAge,
 					previous => fetchView(auth, previous));
+				if (closed) return;
 				view = result.view ?? {};
 				if (view.apiCredits?.verified && !(await chromeProfile())) {
 					view = { ...view, apiCredits: undefined };
@@ -299,6 +327,11 @@ export default function (pi: ExtensionAPI) {
 		await refresh(ctx, 0);
 	};
 
+	// Detached work has no Pi caller to handle a rejection. Retry on the next normal refresh.
+	const background = (task: Promise<void> | undefined) => {
+		void task?.catch(() => {});
+	};
+
 	const stopTimers = () => {
 		if (refreshTimer) clearInterval(refreshTimer);
 		refreshTimer = undefined;
@@ -310,18 +343,19 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			fast = false;
 		}
-		if (!ctx.hasUI) return;
-		void refresh(ctx);
+		if (closed || !ctx.hasUI) return;
+		background(refresh(ctx));
 		stopTimers();
-		refreshTimer = setInterval(() => void refresh(ctx, TIMER_MIN_AGE_MS), REFRESH_MS);
+		refreshTimer = setInterval(() => background(refresh(ctx, TIMER_MIN_AGE_MS)), REFRESH_MS);
 		refreshTimer.unref?.();
 	});
 
 	pi.on("agent_end", async (_event, ctx) => {
-		if (ctx.hasUI) void refresh(ctx);
+		if (ctx.hasUI) background(refresh(ctx));
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
+		closed = true;
 		connecting?.abort();
 		stopTimers();
 		ctx.ui.setWidget(WIDGET_KEY, undefined);
@@ -338,6 +372,9 @@ export default function (pi: ExtensionAPI) {
 			return items.length > 0 ? items : null;
 		},
 		handler: async (args, ctx) => {
+			const notify = (...args: Parameters<typeof ctx.ui.notify>) => {
+				if (!closed) ctx.ui.notify(...args);
+			};
 			const command = args.trim().toLowerCase();
 
 			if (command === "fast") {
@@ -350,12 +387,12 @@ export default function (pi: ExtensionAPI) {
 					await rename(temporary, path);
 				} catch (error) {
 					await unlink(temporary).catch(() => {});
-					ctx.ui.notify(`Could not save Codex fast mode: ${error instanceof Error ? error.message : String(error)}`, "error");
+					notify(`Could not save Codex fast mode: ${error instanceof Error ? error.message : String(error)}`, "error");
 					return;
 				}
 				fast = next;
-				if (ctx.hasUI) render(ctx, hasLogin);
-				ctx.ui.notify(fast ? "Codex fast mode on (priority processing may cost more)." : "Codex fast mode off.", "info");
+				if (!closed && ctx.hasUI) render(ctx, hasLogin);
+				notify(fast ? "Codex fast mode on (priority processing may cost more)." : "Codex fast mode off.", "info");
 				return;
 			}
 
@@ -367,17 +404,18 @@ export default function (pi: ExtensionAPI) {
 				if (connecting) {
 					if (await ctx.ui.select(title, ["Keep checking", "Cancel check"]) === "Cancel check") {
 						connecting?.abort();
-						ctx.ui.notify("Cancelled Platform sign-in.", "info");
+						notify("Cancelled Platform sign-in.", "info");
 					}
 					return;
 				}
 				const options = await chromeProfile()
 					? ["Check balance", "Disconnect Chrome"]
 					: ["Connect Chrome", "Import table"];
+				if (closed) return;
 				action = await ctx.ui.select(title, options);
-				if (!action) return;
+				if (closed || !action) return;
 			} else if (command && command !== "reset") {
-				ctx.ui.notify("Use /codex credits, /codex fast or /codex reset.", "info");
+				notify("Use /codex credits, /codex fast or /codex reset.", "info");
 				return;
 			}
 
@@ -386,15 +424,15 @@ export default function (pi: ExtensionAPI) {
 				const controller = connecting = new AbortController();
 				const { signal } = controller;
 				const login = action !== "Check balance";
-				ctx.ui.notify(login ? "Checking your current Chrome sign-in via Pi Browse. A temporary background tab will close after verification." :
+				notify(login ? "Checking your current Chrome sign-in via Pi Browse. A temporary background tab will close after verification." :
 					"Checking Platform in the background. You can continue chatting.", "info");
-				void (async () => {
+				background((async () => {
 					await refreshNow(ctx);
 					signal.throwIfAborted();
 					const account = view.usage?.account_id;
 					const benefit = view.apiCredits;
 					if (!account || !benefit || benefit.expiresAt <= Date.now()) {
-						ctx.ui.notify("No verified linked API benefit in this session.", "warning");
+						notify("No verified linked API benefit in this session.", "warning");
 						return;
 					}
 					if (login) {
@@ -405,12 +443,12 @@ export default function (pi: ExtensionAPI) {
 					signal.throwIfAborted();
 					const current = view.apiCredits;
 					if (current?.verified && current.snapshot) {
-						ctx.ui.notify(apiSegment(current, Date.now()).plain, "info");
-					} else ctx.ui.notify("Could not verify Platform. Check your sign-in and organization.", "warning");
+						notify(apiSegment(current, Date.now()).plain, "info");
+					} else notify("Could not verify Platform. Check your sign-in and organization.", "warning");
 				})().catch(() => {
-					if (!signal.aborted) ctx.ui.notify(login ? "Check Pi Browse, your Platform sign-in and the selected organization. No browser connection saved." :
+					if (!signal.aborted) notify(login ? "Check Pi Browse, your Platform sign-in and the selected organization. No browser connection saved." :
 						"Chrome balance check failed.", "warning");
-				}).finally(() => { if (connecting === controller) connecting = undefined; });
+				}).finally(() => { if (connecting === controller) connecting = undefined; }));
 				return;
 			}
 
@@ -419,74 +457,77 @@ export default function (pi: ExtensionAPI) {
 				try {
 					await disconnectCredits();
 					await refreshNow(ctx);
-					ctx.ui.notify("Platform balance disconnected.", "info");
+					notify("Platform balance disconnected.", "info");
 				} catch (error) {
-					ctx.ui.notify(error instanceof Error ? error.message : "Disconnect failed.", "warning");
+					notify(error instanceof Error ? error.message : "Disconnect failed.", "warning");
 				}
 				return;
 			}
 
 			if (!command && await chromeProfile()) {
-				void refreshNow(ctx).then(() => {
+				background(refreshNow(ctx).then(() => {
 					const balance = view.apiCredits?.verified ? apiSegment(view.apiCredits, Date.now()).plain : "API balance unavailable.";
-					ctx.ui.notify(hasLogin ? balance : "Log in to Codex with /login.", hasLogin ? "info" : "warning");
-				}).catch(() => ctx.ui.notify("Could not refresh Codex limits.", "warning"));
+					notify(hasLogin ? balance : "Log in to Codex with /login.", hasLogin ? "info" : "warning");
+				}).catch(() => notify("Could not refresh Codex limits.", "warning")));
 				return;
 			}
 			if (command !== "reset") {
 				await refreshNow(ctx);
+				if (closed) return;
 				if (!hasLogin) {
-					ctx.ui.notify("pi is not logged in to a ChatGPT (Codex) account. Run /login and pick ChatGPT.", "error");
+					notify("pi is not logged in to a ChatGPT (Codex) account. Run /login and pick ChatGPT.", "error");
 					return;
 				}
 				if (action === "Import table") {
 					const account = view.usage?.account_id;
 					const benefit = view.apiCredits;
 					if (!ctx.hasUI || !account || !benefit || benefit.expiresAt <= Date.now()) {
-						ctx.ui.notify("No verified linked API benefit in this session.", "warning");
+						notify("No verified linked API benefit in this session.", "warning");
 						return;
 					}
 					const url = "https://platform.openai.com/settings/organization/billing/credit-grants?with_org=" + benefit.org;
-					ctx.ui.notify(url, "info");
+					notify(url, "info");
 					const input = await ctx.ui.editor("Paste Credit Grants table including header (not an API key)");
-					if (!input?.trim()) return;
+					if (closed || !input?.trim()) return;
 					const grants = parseGrants(input, benefit, Date.now());
 					if (!grants) {
-						ctx.ui.notify("Could not verify the USD table. Copy from Received through the last row.", "warning");
+						notify("Could not verify the USD table. Copy from Received through the last row.", "warning");
 						return;
 					}
 					try {
 						await saveCredits(account, benefit, grants);
 					} catch {
-						ctx.ui.notify("Could not save the API credit snapshot.", "error");
+						notify("Could not save the API credit snapshot.", "error");
 						return;
 					}
 					await refreshNow(ctx);
 				}
 				const balance = view.apiCredits && (view.apiCredits.verified || action === "Import table")
 					? " " + apiSegment(view.apiCredits, Date.now()).plain : "";
-				ctx.ui.notify(`Codex ${view.usage?.plan_type ?? ""} limits refreshed; ${view.resets ?? 0} banked reset(s).${balance}`, "info");
+				notify(`Codex ${view.usage?.plan_type ?? ""} limits refreshed; ${view.resets ?? 0} banked reset(s).${balance}`, "info");
 				return;
 			}
 
 			if (!ctx.hasUI) {
-				ctx.ui.notify("/codex reset needs an interactive session.", "error");
+				notify("/codex reset needs an interactive session.", "error");
 				return;
 			}
 
 			let auth: CodexAuth;
 			let credits: ResetCreditsResponse;
 			try {
-				auth = await resolveAuth(ctx);
+				auth = await resolveAuth(ctx.modelRegistry);
+				if (closed) return;
 				credits = await api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits");
 			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				notify(error instanceof Error ? error.message : String(error), "error");
 				return;
 			}
 
+			if (closed) return;
 			const available = soonestFirst((credits.credits ?? []).filter((credit) => credit.status === "available"));
 			if (available.length === 0) {
-				ctx.ui.notify("No reset credits available on this ChatGPT account.", "info");
+				notify("No reset credits available on this ChatGPT account.", "info");
 				return;
 			}
 
@@ -504,7 +545,7 @@ export default function (pi: ExtensionAPI) {
 				`${available.length} reset${available.length === 1 ? "" : "s"} available — soonest to expire first`,
 				options,
 			);
-			if (!picked) return;
+			if (closed || !picked) return;
 
 			const chosen = available[options.indexOf(picked)];
 			if (!chosen) return;
@@ -514,8 +555,9 @@ export default function (pi: ExtensionAPI) {
 				"Cancel",
 				"Confirm",
 			]);
+			if (closed) return;
 			if (answer !== "Confirm") {
-				ctx.ui.notify("Cancelled. No reset was used.", "info");
+				notify("Cancelled. No reset was used.", "info");
 				return;
 			}
 
@@ -527,7 +569,7 @@ export default function (pi: ExtensionAPI) {
 					body: JSON.stringify({ redeem_request_id: randomUUID(), credit_id: chosen.id }),
 				});
 			} catch (error) {
-				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				notify(error instanceof Error ? error.message : String(error), "error");
 				return;
 			}
 
@@ -538,12 +580,12 @@ export default function (pi: ExtensionAPI) {
 					no_credit: "That reset is no longer available.",
 					already_redeemed: "That reset was already used.",
 				};
-				ctx.ui.notify(reasons[result.code] ?? `Unexpected response: ${result.code}`, "warning");
+				notify(reasons[result.code] ?? `Unexpected response: ${result.code}`, "warning");
 				return;
 			}
 
 			await refreshNow(ctx);
-			ctx.ui.notify("Reset applied.", "info");
+			notify("Reset applied.", "info");
 		},
 	});
 }

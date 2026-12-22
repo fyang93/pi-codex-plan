@@ -56,9 +56,9 @@ async function setup(t: TestContext) {
 		let widget: string[] | undefined;
 		let tick: () => void;
 		const notifications: string[] = [];
-		const ctx = { hasUI: true, modelRegistry: {
-			getProviderAuth: async () => providerAuth?.(),
-		}, ui: {
+		let closed = false;
+		let staleReads = 0;
+		const ui = {
 			theme: { fg: (_color: string, text: string) => text, bold: (text: string) => text },
 			setWidget: (_key: string, factory: any) => {
 				widget = factory?.({ requestRender: () => { renders++; } })?.render(160);
@@ -69,8 +69,25 @@ async function setup(t: TestContext) {
 			},
 			editor: async () => paste,
 			notify: (message: string) => notifications.push(message),
-		} };
+		};
+		const ctx = {
+			hasUI: true,
+			modelRegistry: { getProviderAuth: async () => providerAuth?.() },
+			get ui() {
+				if (closed) {
+					staleReads++;
+					throw new Error("stale ctx.ui after session replacement");
+				}
+				return ui;
+			},
+		};
 		return {
+			ui,
+			staleReads: () => staleReads,
+			shutdown: async () => {
+				await handlers.get("session_shutdown")({ reason: "reload" }, ctx);
+				closed = true;
+			},
 			choose: (value: string) => { choice = value; },
 			completions: () => commands.get("codex").getArgumentCompletions("").map((item: { value: string }) => item.value),
 			widget: () => widget,
@@ -100,6 +117,46 @@ async function setup(t: TestContext) {
 		refreshes: () => fetchMock.mock.calls.filter((call) => String(call.arguments[0]).startsWith("https://chatgpt.com/")).length / 2,
 	};
 }
+
+test("a refresh finishing after reload leaves the old widget cleared", async t => {
+	const app = await setup(t);
+	const old = app.session();
+	const gate = Promise.withResolvers<void>();
+	app.respond(async url => {
+		await gate.promise;
+		return Response.json(url.endsWith("/wham/usage") ? { plan_type: "pro" } : { credits: [] });
+	});
+	await old.start();
+	assert.equal(app.refreshes(), 1);
+	await old.shutdown();
+	gate.resolve();
+	const next = app.session();
+	await next.start();
+	await t.waitFor(() => assert.ok(next.widget()));
+	assert.equal(old.widget(), undefined);
+	assert.equal(old.staleReads(), 0);
+});
+
+test("a broken widget update cannot kill background polling", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	const failure = t.mock.method(s.ui, "setWidget", () => { throw new Error("widget unavailable"); });
+	await s.start();
+	assert.equal(failure.mock.callCount(), 1);
+	failure.mock.restore();
+	await s.tick();
+	assert.match(s.widget()![0], /38%/);
+});
+
+test("a failed background notification is contained even if the warning also fails", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	await s.start();
+	await writeFile(join(app.dir, "codex-plan-chrome"), "browse:0000000000000000");
+	const failure = t.mock.method(s.ui, "notify", () => { throw new Error("notification unavailable"); });
+	await s.command();
+	await t.waitFor(() => assert.ok(failure.mock.callCount() > 0));
+});
 
 test("Platform login returns before the backend, ignores duplicates and can be cancelled", async t => {
 	const app = await setup(t);
