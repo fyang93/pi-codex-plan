@@ -250,14 +250,26 @@ export default function (pi: ExtensionAPI) {
 		}, { placement: "belowEditor" });
 	};
 
-	const fetchView = async (auth: CodexAuth, checkBalance: boolean, previous: QuotaView = {}): Promise<{ view: QuotaView }> => {
+	const fetchView = async (
+		auth: CodexAuth,
+		checkBalance: boolean,
+		previous: QuotaView = {},
+		recheckAuth?: () => Promise<CodexAuth | undefined>,
+	): Promise<{ view: QuotaView }> => {
 		// Keep the complete refresh inside the shared lock lifetime.
 		const deadline = AbortSignal.timeout(24_000);
-		const [usage, credits, calendar] = await Promise.allSettled([
+		let [usage, credits, calendar] = await Promise.allSettled([
 			api<UsageResponse>(auth, "/wham/usage"),
 			api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits"),
 			resetCalendar.refresh("codex-resets", CALENDAR_MIN_INTERVAL_MS, fetchCodexCalendar),
 		]);
+		if (usage.status === "rejected" && usage.reason instanceof HttpError && usage.reason.status === 401 && recheckAuth) {
+			const latest = await recheckAuth().catch(() => undefined);
+			if (latest && latest.access !== auth.access) {
+				auth = latest;
+				[usage] = await Promise.allSettled([api<UsageResponse>(auth, "/wham/usage")]);
+			}
+		}
 		let apiCredits: QuotaView["apiCredits"];
 		if (auth.accountId && usage.status === "fulfilled" && usage.value.account_id === auth.accountId) {
 			const signal = AbortSignal.timeout(5_000);
@@ -311,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 				// Include the access token so a login refresh or re-login starts from a clean snapshot
 				// instead of reusing a cached "login expired" error for the same account.
 				const result = await shared.refresh(accountKey(`balance-v4\n${auth.accountId ?? ""}\n${auth.access}`), minAge,
-					previous => fetchView(auth, trigger === "manual", previous));
+					previous => fetchView(auth, trigger === "manual", previous, () => resolveAuth(ctx.modelRegistry)));
 				if (closed) return;
 				view = result.view ?? {};
 				if (view.apiCredits?.verified && !(await chromeProfile())) {
@@ -589,7 +601,7 @@ export default function (pi: ExtensionAPI) {
 }
 
 function shortError(reason: unknown): string {
-	return reason instanceof HttpError && (reason.status === 401 || reason.status === 403)
+	return reason instanceof HttpError && reason.status === 401
 		? "login expired — /login"
 		: "unavailable";
 }

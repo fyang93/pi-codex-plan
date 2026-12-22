@@ -1,7 +1,7 @@
 {
 	"name": "pi-codex-plan",
 	"private": true,
-	"version": "0.2.1",
+	"version": "0.2.2",
 	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
 	"license": "SEE LICENSE IN LICENSE",
