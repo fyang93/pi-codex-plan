@@ -179,7 +179,7 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 		next = Math.min(...active.map(g => g.expiresAt ?? Infinity));
 		const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
 		label = mode === "details" ? `API credits ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`
-			: `Credits ~${shortUsd(total)}`;
+			: `Credits ${shortUsd(total)}`;
 		if (!total) return textSegment(label, "dim");
 		if (!Number.isFinite(next)) return textSegment(label, "muted");
 		if (expiring < total) {

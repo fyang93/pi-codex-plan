@@ -40,28 +40,28 @@ test("the credit countdown follows quota durations and disappears on narrow scre
 	const grants = [{ cents: 10000, expiresAt: benefit.expiresAt }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
 	const line = (remaining: number) => renderQuota({ apiCredits }, 120, paint, benefit.expiresAt - remaining)[0];
-	assert.equal(renderQuota({ apiCredits }, 120, paint, now)[0], "Codex │ Credits ~$100 (2d)");
-	assert.equal(line(46 * 3600_000), "Codex │ Credits ~$100 (1d22h)");
-	assert.equal(line(150 * 60_000), "Codex │ Credits ~$100 (2h30m)");
-	assert.equal(line(60_000), "Codex │ Credits ~$100 (1m)");
-	assert.equal(line(59_999), "Codex │ Credits ~$100 (<1m)");
+	assert.equal(renderQuota({ apiCredits }, 120, paint, now)[0], "Codex │ Credits $100 (2d)");
+	assert.equal(line(46 * 3600_000), "Codex │ Credits $100 (1d22h)");
+	assert.equal(line(150 * 60_000), "Codex │ Credits $100 (2h30m)");
+	assert.equal(line(60_000), "Codex │ Credits $100 (1m)");
+	assert.equal(line(59_999), "Codex │ Credits $100 (<1m)");
 	assert.equal(line(0), "Codex │ Credits expired");
-	assert.equal(renderQuota({ apiCredits }, 13, paint, now)[0], "Credits ~$100");
+	assert.equal(renderQuota({ apiCredits }, 13, paint, now)[0], "Credits $100");
 });
 
 test("only the expiration is highlighted, and a partial amount is never mistaken for the total", () => {
 	const grants = [{ cents: 10000, expiresAt: benefit.expiresAt }, { cents: 5000, expiresAt: null }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
 	const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
-	assert.match(renderQuota({ apiCredits }, 90, tagged, now)[0], /<muted>Credits ~\$150 <warning>\(\$100 in 2d\)$/);
+	assert.match(renderQuota({ apiCredits }, 90, tagged, now)[0], /<muted>Credits \$150 <warning>\(\$100 in 2d\)$/);
 	grants.shift();
-	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ Credits ~$50");
+	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ Credits $50");
 });
 
 test("groups the next expiry and omits expired grants without dropping later grants", () => {
 	const grants = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ Credits ~$62.10 ($1.05 exp 12/23)");
+	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ Credits $62.10 ($1.05 exp 12/23)");
 	assert.equal(apiSegment(apiCredits, now).plain, "API credits $62.10 as of 12-22 14:00 $1.05 exp 12-23");
 	assert.equal(apiSegment(apiCredits, now + 86_400_000).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
 	const usage = { rate_limit: { primary_window: { used_percent: 66, limit_window_seconds: 604_800 } } };

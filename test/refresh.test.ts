@@ -116,7 +116,7 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	await s.start();
 	assert.match(s.widget()![0], /Credits \? \(14d12h\)/);
 	await s.command("credits");
-	assert.match(s.widget()![0], /Credits ~\$73\.25 \(14d12h\)$/);
+	assert.match(s.widget()![0], /Credits \$73\.25 \(14d12h\)$/);
 	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
 	const count = links;
 	const second = app.session();

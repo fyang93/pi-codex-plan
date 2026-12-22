@@ -53,7 +53,7 @@ then paste the English USD table from the `Received` header through the last row
 Only amounts, expiries, import time and a hash of the account, organization and period are saved in the import file.
 **Not a live balance**: reimport after spending. `as of` marks the import time; `?` means no matching snapshot.
 
-`Credits ~$150 ($100 in 1d22h)` means $100 of the last imported $150 expires in one day and 22 hours. When all credits expire together, only the countdown appears in parentheses, in the same format as Week and 5h. Date-only grants keep their calendar date. No expiry means just the balance. Use `/codex` for the import time, exact local expiry and partial amounts. Only the expiry turns amber within seven days and red within one day.
+`Credits $150 ($100 in 1d22h)` means $100 of the last imported $150 expires in one day and 22 hours. When all credits expire together, only the countdown appears in parentheses, in the same format as Week and 5h. Date-only grants keep their calendar date. No expiry means just the balance. Use `/codex` for the import time, exact local expiry and partial amounts. Only the expiry turns amber within seven days and red within one day.
 Other grants with date-only expiries stop counting at local midnight on that date. A different account, organization
 or benefit period never inherits the snapshot.
 
