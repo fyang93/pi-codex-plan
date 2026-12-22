@@ -128,20 +128,20 @@ const DETAILS: Detail[] = [
 function windowSegment(window: RateLimitWindow, now: number, detail: Detail): Segment {
 	const label = windowLabel(window.limit_window_seconds);
 	const reset = detail.resetTime && typeof window.reset_at === "number" ? formatDuration(window.reset_at * 1000 - now) : "";
-	return progressSegment(label, reset, Math.round(window.used_percent ?? 0), detail.bar);
+	return progressSegment(label, reset, window.used_percent ?? 0, detail.bar);
 }
 
-function progressSegment(label: string, reset: string, percent: number, showBar: boolean, balance = "", resetColor?: Color): Segment {
-	const used = Math.max(0, Math.min(100, percent));
+function progressSegment(label: string, reset: string, percent: number, showBar: boolean, balance = ""): Segment {
+	const used = Math.max(0, Math.min(100, Math.round(percent)));
 	const color = remainingColor(100 - used);
-	const pct = `${Math.round(used)}%${balance ? " " + balance : ""}`;
+	const pct = `${used}%${balance ? " " + balance : ""}`;
 	return {
 		plain: `${label}${reset ? ` ${reset}` : ""}${showBar ? " " : ""} ${pct}`, // the bar sits before the percent
 		bar: showBar ? used : undefined,
 		paint: (paint, barWidth) => {
 			const filled = Math.round((used / 100) * barWidth);
 			const bar = showBar ? `${paint.fg(color, "━".repeat(filled))}${paint.fg("dim", "━".repeat(barWidth - filled))} ` : "";
-			const head = paint.bold(paint.fg(color, label)) + (reset ? ` ${paint.fg(resetColor ?? color, reset)}` : "");
+			const head = paint.bold(paint.fg(color, label)) + (reset ? ` ${paint.fg(color, reset)}` : "");
 			return `${head} ${bar}${paint.fg(color, pct)}`;
 		},
 	};
@@ -213,7 +213,7 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 	const expiry = partial ? shortUsd(expiring) + (next === expiresAt ? " in " : " exp ") + when : when;
 	if (issued && (mode === "bar" || mode === "balance")) {
 		const balance = mode === "bar" ? `${label}/${shortUsd(issued)}` : label;
-		return progressSegment("Credits", expiry, (issued - total) * 100 / issued, true, balance, color);
+		return progressSegment("Credits", expiry, (issued - total) * 100 / issued, true, balance);
 	}
 	if (!expiry || (snapshot && !total)) return compact;
 	return {

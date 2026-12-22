@@ -35,12 +35,25 @@ test("Credits shares the 5h and Week bars and shows used percent beside remainin
 	const view = { usage, apiCredits };
 	const [line] = renderQuota(view, 150, paint, now);
 	assert.match(line, /^Codex │ 5h (━+) 12% │ Week \1 59% │ Credits 2d \1 3% \$96\.58\/\$100$/);
-	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credits <warning>2d <muted>━<dim>━+ <muted>3%/);
+	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credits <muted>2d <muted>━<dim>━+ <muted>3%/);
 	for (let width = 1; width <= 160; width++) {
 		const [narrow] = renderQuota(view, width, paint, now);
 		assert.ok(narrow.length <= width);
 		if (width >= 26) assert.match(narrow, /\$96\.58/);
 		if (width >= 8) assert.match(narrow, /Week (━+ )?59%/);
+	}
+});
+
+test("Credits uses the same color as Week for the label, countdown, fill and usage at every threshold", () => {
+	const expiresAt = now + 3600_000;
+	for (const [cents, used, color] of [[5000, 50, "muted"], [4900, 51, "warning"], [2500, 75, "warning"], [2400, 76, "error"]] as const) {
+		const grants = [{ cents, issuedCents: 10000, expiresAt }];
+		const apiCredits = { ...benefit, expiresAt, snapshot: { checkedAt: now, grants } };
+		const usage = { rate_limit: { primary_window: { used_percent: used, limit_window_seconds: 604_800, reset_at: expiresAt / 1000 } } };
+		const [line] = renderQuota({ usage, apiCredits }, 120, tagged, now);
+		const [, week, credits] = line.split("<dim> │ ");
+		assert.ok(week.startsWith(`<${color}>Week`));
+		assert.equal(credits.split(" $")[0], week.replace("Week", "Credits"));
 	}
 });
 
