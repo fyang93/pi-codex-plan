@@ -223,12 +223,17 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 	};
 }
 
+function isExhausted(credits: ApiCredits, now: number): boolean {
+	return Boolean(credits.snapshot && !credits.stale && credits.expiresAt > now
+		&& creditTotals(credits, now).total === 0);
+}
+
 function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
 	const segments: Segment[] = [];
 	if (detail.title) segments.push({ plain: "Codex", paint: (paint) => paint.bold(paint.codexTitle?.() ?? paint.fg("text", "Codex")) });
 	if (view.error) segments.push(textSegment(view.error, "dim"));
 	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
-	if (view.apiCredits && detail.api !== "hidden") {
+	if (view.apiCredits && detail.api !== "hidden" && !isExhausted(view.apiCredits, now)) {
 		segments.push(apiSegment(view.apiCredits, now, detail.api ?? (detail.bar ? "bar" : "summary")));
 	}
 	if (detail.resets && view.resets) {

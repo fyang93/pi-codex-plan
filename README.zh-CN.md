@@ -40,7 +40,7 @@ pi install git:github.com/norepfy/pi-codex-plan
 
 **API Credits（可选）**：自动刷新余额需要 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 后，选择 `/codex credits` → `Connect Chrome`。未连接时隐藏余额。
 
-当 Chrome 确认本期赠送额度已用完、组织余额为零时，自动查询 Chrome 会暂停，额度栏仍显示 $0 和本期剩余时间。进入新权益周期后自动恢复查询，Codex 重置不会触发查余额。充值后可运行 `/codex` 或选择 `/codex credits` → `Check balance` 立即查询。
+当 Chrome 确认本期赠送额度已用完、组织余额为零时，额度栏会隐藏余额并暂停自动查询 Chrome。进入新权益周期后自动恢复查询，Codex 重置不会触发查余额。充值后可运行 `/codex` 或选择 `/codex credits` → `Check balance` 立即查询。
 
 额度每 5 分钟刷新一次，每轮对话结束后也会刷新（最多每分钟一次）。所有打开的 pi 会话共用一份快照（pi agent 目录下的 `codex-plan-usage.json`，由锁文件保护），所以同时开多个会话也不会比单个会话多发请求。`/codex` 总是直接查询后端。兑换前需要确认，**默认选项是取消**，因为兑换会用掉这张卡。
 
