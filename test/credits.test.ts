@@ -25,7 +25,7 @@ test("uses remaining cents, not issued credit, spent amount, or inactive rows; r
 	assert.deepEqual(parseGrants(table.replace("Available", "Expired"), benefit, now), []);
 });
 
-test("Credits shares the 5h and Week bars and shows used percent beside remaining / issued dollars", () => {
+test("Credit shares the 5h and Week bars and shows used percent beside remaining / issued dollars", () => {
 	const grants = parseGrants(table.replace("61.05", "96.58"), benefit, now)!;
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
 	const usage = { rate_limit: {
@@ -34,8 +34,8 @@ test("Credits shares the 5h and Week bars and shows used percent beside remainin
 	} };
 	const view = { usage, apiCredits };
 	const [line] = renderQuota(view, 150, paint, now);
-	assert.match(line, /^Codex │ 5h (━+) 12% │ Week \1 59% │ Credits 2d \1 3% \$96\.58\/\$100$/);
-	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credits <muted>2d <muted>━<dim>━+ <muted>3%/);
+	assert.match(line, /^Codex │ 5h (━+) 12% │ Week \1 59% │ Credit 2d \1 3% \$96\.58\/\$100$/);
+	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credit <muted>2d <muted>━<dim>━+ <muted>3%/);
 	for (let width = 1; width <= 160; width++) {
 		const [narrow] = renderQuota(view, width, paint, now);
 		assert.ok(narrow.length <= width);
@@ -44,7 +44,7 @@ test("Credits shares the 5h and Week bars and shows used percent beside remainin
 	}
 });
 
-test("Credits uses the same color as Week for the label, countdown, fill and usage at every threshold", () => {
+test("Credit uses the same color as Week for the label, countdown, fill and usage at every threshold", () => {
 	const expiresAt = now + 3600_000;
 	for (const [cents, used, color] of [[5000, 50, "muted"], [4900, 51, "warning"], [2500, 75, "warning"], [2400, 76, "error"]] as const) {
 		const grants = [{ cents, issuedCents: 10000, expiresAt }];
@@ -53,7 +53,7 @@ test("Credits uses the same color as Week for the label, countdown, fill and usa
 		const [line] = renderQuota({ usage, apiCredits }, 120, tagged, now);
 		const [, week, credits] = line.split("<dim> │ ");
 		assert.ok(week.startsWith(`<${color}>Week`));
-		assert.equal(credits.split(" $")[0], week.replace("Week", "Credits"));
+		assert.equal(credits.split(" $")[0], week.replace("Week", "Credit"));
 	}
 });
 
@@ -66,21 +66,21 @@ test("80 columns keep three bars and the balance before sacrificing the window b
 		secondary_window: { used_percent: 59, limit_window_seconds: 604_800, reset_at: now / 1000 + 273600 },
 	} };
 	const view = { usage, apiCredits, resets: 2 };
-	assert.match(renderQuota(view, 80, paint, now)[0], /Credits 13d7h ━━━━ 3% \$96\.58 │ 2 resets$/);
+	assert.match(renderQuota(view, 80, paint, now)[0], /Credit 13d7h ━━━━ 3% \$96\.58 │ 2 resets$/);
 	assert.match(renderQuota(view, 70, paint, now)[0], /5h 2h30m ━+ 12% │ Week 3d4h ━+ 59% │ \$96\.58 \(13d7h\)/);
 });
 
 test("a non-expiring grant has no countdown, and the bar uses its actual issued amount", () => {
 	const grants = [{ cents: 500, issuedCents: 2500, expiresAt: null }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.match(renderQuota({ apiCredits }, 80, tagged, now)[0], /<error>Credits <error>━+<dim>━+ <error>80% \$5\/\$25$/);
+	assert.match(renderQuota({ apiCredits }, 80, tagged, now)[0], /<error>Credit <error>━+<dim>━+ <error>80% \$5\/\$25$/);
 });
 
 test("a fully spent current grant shows 100%, not an unknown balance or an expired grant", () => {
 	for (const state of ["Available", "Exhausted", "Used"]) {
 		const grants = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
 		const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-		assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credits 2d ━+ 100% \$0\/\$100$/);
+		assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit 2d ━+ 100% \$0\/\$100$/);
 	}
 });
 
@@ -93,7 +93,7 @@ test("zero, unknown, expiring and expired are distinct, including on a cached vi
 	assert.equal(color(now), "warning");
 	assert.equal(color(benefit.expiresAt - 86_400_000), "error");
 	assert.equal(apiSegment(credits, now).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
-	assert.equal(apiSegment(credits, benefit.expiresAt).plain, "Credits expired");
+	assert.equal(apiSegment(credits, benefit.expiresAt).plain, "Credit expired");
 });
 
 test("the credit countdown follows quota durations and disappears on narrow screens", () => {
@@ -105,7 +105,7 @@ test("the credit countdown follows quota durations and disappears on narrow scre
 	assert.equal(line(150 * 60_000), "Codex │ $100 (2h30m)");
 	assert.equal(line(60_000), "Codex │ $100 (1m)");
 	assert.equal(line(59_999), "Codex │ $100 (<1m)");
-	assert.equal(line(0), "Codex │ Credits expired");
+	assert.equal(line(0), "Codex │ Credit expired");
 	assert.equal(renderQuota({ apiCredits }, 4, paint, now)[0], "$100");
 });
 
@@ -120,8 +120,8 @@ test("only the expiration is highlighted, and a partial amount is never mistaken
 test("groups the next expiry and omits expired grants without dropping later grants", () => {
 	const grants = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credits \$1\.05 exp 12\/23 ━+ 40% \$62\.10\/\$103$/);
-	assert.match(renderQuota({ apiCredits }, 90, paint, now + 86_400_000)[0], /Credits 1d ━+ 39% \$61\.05\/\$100$/);
+	assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit \$1\.05 exp 12\/23 ━+ 40% \$62\.10\/\$103$/);
+	assert.match(renderQuota({ apiCredits }, 90, paint, now + 86_400_000)[0], /Credit 1d ━+ 39% \$61\.05\/\$100$/);
 	assert.equal(apiSegment(apiCredits, now).plain, "API credits $62.10 as of 12-22 14:00 $1.05 exp 12-23");
 	assert.equal(apiSegment(apiCredits, now + 86_400_000).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
 	const usage = { rate_limit: { primary_window: { used_percent: 66, limit_window_seconds: 604_800 } } };

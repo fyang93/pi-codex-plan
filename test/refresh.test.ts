@@ -152,9 +152,9 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	});
 	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
 	await s.start();
-	assert.doesNotMatch(s.widget()![0], /Credits/);
+	assert.doesNotMatch(s.widget()![0], /Credit/);
 	await s.command("credits");
-	assert.doesNotMatch(s.widget()![0], /Credits|73\.25/);
+	assert.doesNotMatch(s.widget()![0], /Credit|73\.25/);
 	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
 	const count = links;
 	const second = app.session();
@@ -172,14 +172,14 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	assert.doesNotMatch(second.notifications.at(-1)!, /credits|73\.25/i);
 	org = "org-2";
 	await second.command();
-	assert.doesNotMatch(second.widget()![0], /Credits|73\.25/);
+	assert.doesNotMatch(second.widget()![0], /Credit|73\.25/);
 	org = "org-1";
 	expires = "2026-12-24T12:00:47Z";
 	await second.command();
-	assert.doesNotMatch(second.widget()![0], /Credits|73\.25/);
+	assert.doesNotMatch(second.widget()![0], /Credit|73\.25/);
 	failed = true;
 	await s.command();
-	assert.doesNotMatch(s.widget()![0], /Credits|73.25|login expired/);
+	assert.doesNotMatch(s.widget()![0], /Credit|73.25|login expired/);
 });
 
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {

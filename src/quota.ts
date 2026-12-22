@@ -190,8 +190,8 @@ function creditTotals(credits: ApiCredits, now: number) {
 /** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
 export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "balance" | "summary" | "compact" = "details"): Segment {
 	const { snapshot, expiresAt } = credits;
-	if (expiresAt <= now) return textSegment("Credits expired", "error");
-	if (credits.stale && mode !== "details") return textSegment("Credits ?", "warning");
+	if (expiresAt <= now) return textSegment("Credit expired", "error");
+	if (credits.stale && mode !== "details") return textSegment("Credit ?", "warning");
 	const { total, issued, next, expiring } = creditTotals(credits, now);
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
@@ -206,7 +206,7 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 		return textSegment(`${label}${partial ? " " + usd(expiring) : ""} exp ${localDay(next)}${time}`, color);
 	}
 
-	const label = snapshot ? shortUsd(total) : "Credits ?";
+	const label = snapshot ? shortUsd(total) : "Credit ?";
 	const compact = textSegment(label, snapshot && !total ? "dim" : "muted");
 	if (mode === "compact") return compact;
 	// Only the subscription grant has an exact deadline; other grants have a date only.
@@ -215,7 +215,7 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 	const expiry = partial ? shortUsd(expiring) + (next === expiresAt ? " in " : " exp ") + when : when;
 	if (issued && (mode === "bar" || mode === "balance")) {
 		const balance = mode === "bar" ? `${label}/${shortUsd(issued)}` : label;
-		return progressSegment("Credits", expiry, (issued - total) * 100 / issued, true, balance);
+		return progressSegment("Credit", expiry, (issued - total) * 100 / issued, true, balance);
 	}
 	if (!expiry || (snapshot && !total)) return compact;
 	return {
