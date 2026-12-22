@@ -102,7 +102,7 @@ interface Detail {
 	bar: boolean;
 	resetTime: boolean;
 	resets: boolean;
-	api?: "compact" | "hidden";
+	api?: "balance" | "summary" | "compact" | "hidden";
 	/** Next announced reset; dropped before the banked reset count. */
 	nextReset: boolean;
 	/** Windows shown, longest last: 2 is 5h and Week, 1 is Week alone. */
@@ -113,6 +113,8 @@ interface Detail {
 const DETAILS: Detail[] = [
 	{ title: true, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2 },
 	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2 },
+	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2, api: "balance" },
+	{ title: false, bar: true, resetTime: true, resets: true, nextReset: true, windows: 2, api: "summary" },
 	{ title: false, bar: false, resetTime: true, resets: true, nextReset: true, windows: 2 },
 	{ title: false, bar: false, resetTime: false, resets: true, nextReset: true, windows: 2 },
 	{ title: false, bar: false, resetTime: false, resets: true, nextReset: false, windows: 2 },
@@ -124,18 +126,22 @@ const DETAILS: Detail[] = [
 
 /** pi-sub-bar's default window: bold title, plain reset time, a heavy bar, the used percent. */
 function windowSegment(window: RateLimitWindow, now: number, detail: Detail): Segment {
-	const used = Math.max(0, Math.min(100, Math.round(window.used_percent ?? 0)));
-	const color = remainingColor(100 - used);
 	const label = windowLabel(window.limit_window_seconds);
 	const reset = detail.resetTime && typeof window.reset_at === "number" ? formatDuration(window.reset_at * 1000 - now) : "";
-	const pct = `${used}%`;
+	return progressSegment(label, reset, Math.round(window.used_percent ?? 0), detail.bar);
+}
+
+function progressSegment(label: string, reset: string, percent: number, showBar: boolean, balance = "", resetColor?: Color): Segment {
+	const used = Math.max(0, Math.min(100, percent));
+	const color = remainingColor(100 - used);
+	const pct = `${Math.round(used)}%${balance ? " " + balance : ""}`;
 	return {
-		plain: `${label}${reset ? ` ${reset}` : ""}${detail.bar ? " " : ""} ${pct}`, // the bar sits before the percent
-		bar: detail.bar ? used : undefined,
+		plain: `${label}${reset ? ` ${reset}` : ""}${showBar ? " " : ""} ${pct}`, // the bar sits before the percent
+		bar: showBar ? used : undefined,
 		paint: (paint, barWidth) => {
 			const filled = Math.round((used / 100) * barWidth);
-			const bar = detail.bar ? `${paint.fg(color, "━".repeat(filled))}${paint.fg("dim", "━".repeat(barWidth - filled))} ` : "";
-			const head = paint.bold(paint.fg(color, label)) + (reset ? ` ${paint.fg(color, reset)}` : "");
+			const bar = showBar ? `${paint.fg(color, "━".repeat(filled))}${paint.fg("dim", "━".repeat(barWidth - filled))} ` : "";
+			const head = paint.bold(paint.fg(color, label)) + (reset ? ` ${paint.fg(resetColor ?? color, reset)}` : "");
 			return `${head} ${bar}${paint.fg(color, pct)}`;
 		},
 	};
@@ -166,50 +172,64 @@ export function formatResetWindow(from: number, through: number): string {
 const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
 const shortUsd = (cents: number) => usd(cents).replace(/\.00$/, "");
 
-/** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
-export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "compact" = "details"): Segment {
+/** Sum the same unexpired grants on both sides of the ratio. Old imports may lack issued amounts. */
+function creditTotals(credits: ApiCredits, now: number) {
 	const { snapshot, expiresAt } = credits;
-	if (expiresAt <= now) return textSegment("Credits expired", "error");
-	let label = mode === "details" ? "API credits ?" : "Credits ?";
-	let next = expiresAt;
-	let partial = "";
-	if (snapshot) {
-		const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
-		const total = active.reduce((sum, g) => sum + g.cents, 0);
-		next = Math.min(...active.map(g => g.expiresAt ?? Infinity));
-		const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
-		label = mode === "details" ? `API credits ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`
-			: shortUsd(total);
-		if (!total) return textSegment(label, "dim");
-		if (!Number.isFinite(next)) return textSegment(label, "muted");
-		if (expiring < total) {
-			if (mode === "details") label += " " + usd(expiring);
-			else partial = shortUsd(expiring) + (next === expiresAt ? " in " : " exp ");
-		}
-	}
-	const remaining = next - now;
-	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
-	if (mode === "compact") return textSegment(label, "muted");
-	if (mode === "bar") {
-		// Only the subscription grant has an exact deadline; other grants have a date only.
-		const when = next !== expiresAt ? localDay(next).replace("-", "/")
-			: remaining < 60_000 ? "<1m" : formatDuration(remaining);
-		const expiry = `(${partial}${when})`;
-		return {
-			plain: `${label} ${expiry}`,
-			paint: paint => paint.fg("muted", label) + " " + paint.fg(color, expiry),
-		};
-	}
-	const time = next === expiresAt ? " " + localTime(next) : "";
-	return textSegment(`${label} exp ${localDay(next)}${time}`, color);
+	if (!snapshot) return { total: 0, issued: 0, next: expiresAt, expiring: 0 };
+	const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
+	const total = active.reduce((sum, g) => sum + g.cents, 0);
+	const issued = active.every(g => g.issuedCents !== undefined)
+		? active.reduce((sum, g) => sum + g.issuedCents!, 0) : 0;
+	// A spent grant still counts towards usage, but not the next amount at risk.
+	const upcoming = total ? active.filter(g => g.cents > 0) : active;
+	const next = Math.min(...upcoming.map(g => g.expiresAt ?? Infinity));
+	const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
+	return { total, issued, next, expiring };
 }
 
-function segmentsFor(view: QuotaView, detail: Detail, now: number, api?: Segment): Segment[] {
+/** The timestamp belongs to the balance, not to the automatic refresh of the subscription. */
+export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "balance" | "summary" | "compact" = "details"): Segment {
+	const { snapshot, expiresAt } = credits;
+	if (expiresAt <= now) return textSegment("Credits expired", "error");
+	const { total, issued, next, expiring } = creditTotals(credits, now);
+	const remaining = next - now;
+	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
+	const partial = Number.isFinite(next) && expiring < total;
+	if (mode === "details") {
+		const label = snapshot ? `API credits ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`
+			: "API credits ?";
+		if (snapshot && !total) return textSegment(label, "dim");
+		if (!Number.isFinite(next)) return textSegment(label, "muted");
+		const time = next === expiresAt ? " " + localTime(next) : "";
+		return textSegment(`${label}${partial ? " " + usd(expiring) : ""} exp ${localDay(next)}${time}`, color);
+	}
+
+	const label = snapshot ? shortUsd(total) : "Credits ?";
+	const compact = textSegment(label, snapshot && !total ? "dim" : "muted");
+	if (mode === "compact") return compact;
+	// Only the subscription grant has an exact deadline; other grants have a date only.
+	const when = !Number.isFinite(next) ? "" : next !== expiresAt ? localDay(next).replace("-", "/")
+		: remaining < 60_000 ? "<1m" : formatDuration(remaining);
+	const expiry = partial ? shortUsd(expiring) + (next === expiresAt ? " in " : " exp ") + when : when;
+	if (issued && (mode === "bar" || mode === "balance")) {
+		const balance = mode === "bar" ? `${label}/${shortUsd(issued)}` : label;
+		return progressSegment("Credits", expiry, (issued - total) * 100 / issued, true, balance, color);
+	}
+	if (!expiry || (snapshot && !total)) return compact;
+	return {
+		plain: `${label} (${expiry})`,
+		paint: paint => paint.fg("muted", label) + " " + paint.fg(color, `(${expiry})`),
+	};
+}
+
+function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
 	const segments: Segment[] = [];
 	if (detail.title) segments.push({ plain: "Codex", paint: (paint) => paint.bold(paint.codexTitle?.() ?? paint.fg("text", "Codex")) });
 	if (view.error) segments.push(textSegment(view.error, "dim"));
 	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
-	if (api && detail.api !== "hidden") segments.push(detail.api === "compact" ? apiSegment(view.apiCredits!, now, "compact") : api);
+	if (view.apiCredits && detail.api !== "hidden") {
+		segments.push(apiSegment(view.apiCredits, now, detail.api ?? (detail.bar ? "bar" : "summary")));
+	}
 	if (detail.resets && view.resets) {
 		const remaining = (view.resetExpiresAt ?? Infinity) - now;
 		const text = `${view.resets} reset${view.resets === 1 ? "" : "s"}`;
@@ -241,10 +261,9 @@ const minWidth = (segments: Segment[]) => textWidth(segments) + barCount(segment
  */
 export function renderQuota(view: QuotaView, width: number, paint: Paint, now = Date.now()): string[] {
 	const error = view.error && [...view.error];
-	const api = view.apiCredits && apiSegment(view.apiCredits, now, "bar");
 	let segments: Segment[] = [];
 	for (const detail of DETAILS) {
-		const candidate = segmentsFor(view, detail, now, api);
+		const candidate = segmentsFor(view, detail, now);
 		if (minWidth(candidate) <= width) {
 			segments = candidate;
 			break;

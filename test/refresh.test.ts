@@ -116,7 +116,7 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	await s.start();
 	assert.match(s.widget()![0], /Credits \? \(14d12h\)/);
 	await s.command("credits");
-	assert.match(s.widget()![0], /\$73\.25 \(14d12h\)$/);
+	assert.match(s.widget()![0], /Credits 14d12h ━+ 27% \$73\.25\/\$100$/);
 	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
 	const count = links;
 	const second = app.session();
@@ -125,6 +125,12 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	assert.equal(second.widget()![0], s.widget()![0]);
 	const saved = await readFile(join(app.dir, "codex-plan-api-credits.json"), "utf8");
 	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
+	const legacy = JSON.parse(saved);
+	assert.equal(legacy.grants[0].issuedCents, 10000);
+	delete legacy.grants[0].issuedCents;
+	await writeFile(join(app.dir, "codex-plan-api-credits.json"), JSON.stringify(legacy));
+	await second.command();
+	assert.equal(second.widget()![0], s.widget()![0]);
 	org = "org-2";
 	await second.command();
 	assert.match(second.widget()![0], /Credits \? \(14d12h\)/);

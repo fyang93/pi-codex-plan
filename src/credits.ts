@@ -6,10 +6,12 @@ import { accountKey, agentDir } from "./shared.ts";
 export interface ApiBenefit {
 	org: string;
 	expiresAt: number;
+	periodCents?: number;
 }
 
 interface Grant {
 	cents: number;
+	issuedCents?: number; // Absent in older imports.
 	expiresAt: number | null;
 }
 
@@ -30,7 +32,7 @@ export async function linkedBenefit(account: string, get: (path: string) => Prom
 	const [links, promo] = await Promise.all([
 		get(path + "?destination_types=api_org") as Promise<{ links?: Link[] }>,
 		get(path + "/benefits/chatgpt_api_credits_promo?destination_type=api_org") as Promise<{
-			benefit?: { currency?: string; expires_at?: string };
+			benefit?: { currency?: string; expires_at?: string; period_credit_amount_usd?: string | number };
 		}>,
 	]);
 	const active = links.links?.filter(link => link.source_account_id === account
@@ -38,7 +40,11 @@ export async function linkedBenefit(account: string, get: (path: string) => Prom
 	if (active?.length !== 1 || promo.benefit?.currency !== "USD") return;
 	const org = active[0].destination_account_id;
 	const expiresAt = Date.parse(promo.benefit.expires_at ?? "");
-	if (typeof org === "string" && /^org-[\w-]+$/.test(org) && Number.isFinite(expiresAt)) return { org, expiresAt };
+	if (typeof org !== "string" || !/^org-[\w-]+$/.test(org) || !Number.isFinite(expiresAt)) return;
+	const amount = promo.benefit.period_credit_amount_usd;
+	const periodCents = Math.round(Number(amount) * 100);
+	return /^\d+(\.\d{1,2})?$/.test(String(amount)) && Number.isSafeInteger(periodCents) && periodCents > 0
+		? { org, expiresAt, periodCents } : { org, expiresAt };
 }
 
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -53,18 +59,23 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 	const header = rows.findIndex(row => /^Received\s+State\s+Balance\s+Expires$/i.test(row.trim()));
 	if (header < 0 || header === rows.length - 1 || benefit.expiresAt <= now) return;
 	const grants: Grant[] = [];
+	const benefitDay = date.format(benefit.expiresAt);
 	for (const row of rows.slice(header + 1)) {
 		if (!row.trim()) continue;
 		const fields = row.trim().match(grantRow);
 		if (!fields) return;
 		const [, status, remaining, issued, end] = fields;
 		const cents = money(remaining);
-		if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(money(issued)) || cents > money(issued)) return;
-		if (status !== "Available" || !cents) continue;
+		const issuedCents = money(issued);
+		if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(issuedCents) || cents > issuedCents) return;
+		// Spent rows can be historical. Only retain one that belongs to this benefit period.
+		const spent = (status === "Exhausted" || status === "Used") && !cents && end === benefitDay;
+		if (!issuedCents || (status !== "Available" && !spent)) continue;
 		// Other grants have only a calendar date. Stop counting them at the start of that day.
-		const expiresAt = end === "-" ? null : end === date.format(benefit.expiresAt) ? benefit.expiresAt : Date.parse(end);
+		const expiresAt = end === "-" ? null : end === benefitDay ? benefit.expiresAt : Date.parse(end);
+		if (!cents && expiresAt !== null && expiresAt <= now) continue;
 		if (expiresAt !== null && (!Number.isFinite(expiresAt) || date.format(expiresAt) !== end || expiresAt <= now)) return;
-		grants.push({ cents, expiresAt });
+		grants.push({ cents, issuedCents, expiresAt });
 	}
 	return grants;
 }
@@ -77,7 +88,12 @@ export async function readCredits(account: string, benefit: ApiBenefit): Promise
 		const saved = JSON.parse(await readFile(file(), "utf8"));
 		if (saved.key === key(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
 			&& Array.isArray(saved.grants) && saved.grants.every((g: Grant) => Number.isSafeInteger(g.cents)
-				&& g.cents > 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt)))) {
+				&& g.cents >= 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt))
+				&& (g.issuedCents === undefined ? g.cents > 0 : Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents))) {
+			// A legacy import has a known denominator only for a single matching subscription grant.
+			const [grant] = saved.grants;
+			if (saved.grants.length === 1 && grant.issuedCents === undefined && grant.expiresAt === benefit.expiresAt
+				&& benefit.periodCents && grant.cents <= benefit.periodCents) grant.issuedCents = benefit.periodCents;
 			return { ...benefit, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt } };
 		}
 	} catch { /* No matching import. */ }

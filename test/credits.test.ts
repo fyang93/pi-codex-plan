@@ -12,16 +12,63 @@ Received	State	Balance	Expires
 Nov 24, 2026	Available	US$61.05 / US$100.00	Dec 24, 2026
 Nov 17, 2026	Inactive	US$0.00 / US$22.00	-`;
 const paint: Paint = { fg: (_, text) => text, bold: text => text };
+const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
 
 test("uses remaining cents, not issued credit, spent amount, or inactive rows; rejects incomplete data", () => {
-	assert.deepEqual(parseGrants(table, benefit, now), [{ cents: 6105, expiresAt: benefit.expiresAt }]);
+	assert.deepEqual(parseGrants(table, benefit, now), [{ cents: 6105, issuedCents: 10000, expiresAt: benefit.expiresAt }]);
 	for (const invalid of ["", "US$100.00", "Received State Balance Expires", table + "\npartial",
 		table.replace("61.05", "1,001.00"), table.replace("61.05", "6,1.05"), table.replace("Dec 24", "Dec 32"),
 		table.replace("Dec 24", "Nov 30"), table.replace("Available", "Unknown")]) {
 		assert.equal(parseGrants(invalid, benefit, now), undefined);
 	}
 	assert.equal(parseGrants(table, benefit, benefit.expiresAt), undefined);
-	assert.deepEqual(parseGrants(table.replace("61.05", "0.00"), benefit, now), []);
+	assert.deepEqual(parseGrants(table.replace("Available", "Expired"), benefit, now), []);
+});
+
+test("Credits shares the 5h and Week bars and shows used percent beside remaining / issued dollars", () => {
+	const grants = parseGrants(table.replace("61.05", "96.58"), benefit, now)!;
+	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+	const usage = { rate_limit: {
+		primary_window: { used_percent: 12, limit_window_seconds: 18_000 },
+		secondary_window: { used_percent: 59, limit_window_seconds: 604_800 },
+	} };
+	const view = { usage, apiCredits };
+	const [line] = renderQuota(view, 150, paint, now);
+	assert.match(line, /^Codex │ 5h (━+) 12% │ Week \1 59% │ Credits 2d \1 3% \$96\.58\/\$100$/);
+	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credits <warning>2d <muted>━<dim>━+ <muted>3%/);
+	for (let width = 1; width <= 160; width++) {
+		const [narrow] = renderQuota(view, width, paint, now);
+		assert.ok(narrow.length <= width);
+		if (width >= 26) assert.match(narrow, /\$96\.58/);
+		if (width >= 8) assert.match(narrow, /Week (━+ )?59%/);
+	}
+});
+
+test("80 columns keep three bars and the balance before sacrificing the window bars", () => {
+	const expiresAt = now + 13 * 86_400_000 + 7 * 3_600_000;
+	const grants = [{ cents: 9658, issuedCents: 10000, expiresAt }];
+	const apiCredits = { ...benefit, expiresAt, snapshot: { checkedAt: now, grants } };
+	const usage = { rate_limit: {
+		primary_window: { used_percent: 12, limit_window_seconds: 18_000, reset_at: now / 1000 + 9000 },
+		secondary_window: { used_percent: 59, limit_window_seconds: 604_800, reset_at: now / 1000 + 273600 },
+	} };
+	const view = { usage, apiCredits, resets: 2 };
+	assert.match(renderQuota(view, 80, paint, now)[0], /Credits 13d7h ━━━━ 3% \$96\.58 │ 2 resets$/);
+	assert.match(renderQuota(view, 70, paint, now)[0], /5h 2h30m ━+ 12% │ Week 3d4h ━+ 59% │ \$96\.58 \(13d7h\)/);
+});
+
+test("a non-expiring grant has no countdown, and the bar uses its actual issued amount", () => {
+	const grants = [{ cents: 500, issuedCents: 2500, expiresAt: null }];
+	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+	assert.match(renderQuota({ apiCredits }, 80, tagged, now)[0], /<error>Credits <error>━+<dim>━+ <error>80% \$5\/\$25$/);
+});
+
+test("a fully spent current grant shows 100%, not an unknown balance or an expired grant", () => {
+	for (const state of ["Available", "Exhausted", "Used"]) {
+		const grants = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
+		const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
+		assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credits 2d ━+ 100% \$0\/\$100$/);
+	}
 });
 
 test("zero, unknown, expiring and expired are distinct, including on a cached view", () => {
@@ -52,7 +99,6 @@ test("the credit countdown follows quota durations and disappears on narrow scre
 test("only the expiration is highlighted, and a partial amount is never mistaken for the total", () => {
 	const grants = [{ cents: 10000, expiresAt: benefit.expiresAt }, { cents: 5000, expiresAt: null }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
 	assert.match(renderQuota({ apiCredits }, 90, tagged, now)[0], /<muted>\$150 <warning>\(\$100 in 2d\)$/);
 	grants.shift();
 	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ $50");
@@ -61,7 +107,8 @@ test("only the expiration is highlighted, and a partial amount is never mistaken
 test("groups the next expiry and omits expired grants without dropping later grants", () => {
 	const grants = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.equal(renderQuota({ apiCredits }, 90, paint, now)[0], "Codex │ $62.10 ($1.05 exp 12/23)");
+	assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credits \$1\.05 exp 12\/23 ━+ 40% \$62\.10\/\$103$/);
+	assert.match(renderQuota({ apiCredits }, 90, paint, now + 86_400_000)[0], /Credits 1d ━+ 39% \$61\.05\/\$100$/);
 	assert.equal(apiSegment(apiCredits, now).plain, "API credits $62.10 as of 12-22 14:00 $1.05 exp 12-23");
 	assert.equal(apiSegment(apiCredits, now + 86_400_000).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
 	const usage = { rate_limit: { primary_window: { used_percent: 66, limit_window_seconds: 604_800 } } };
@@ -76,7 +123,7 @@ test("requires one active link from the current account, not just a benefit amou
 	const link = { state: "active", destination_type: "api_org", source_account_id: "a", destination_account_id: benefit.org };
 	const promo = { benefit: { currency: "USD", expires_at: new Date(benefit.expiresAt).toISOString(), period_credit_amount_usd: "100.00" } };
 	const get = (links: unknown[]) => linkedBenefit("a", async path => path.includes("/benefits/") ? promo : { links });
-	assert.deepEqual(await get([link]), benefit);
+	assert.deepEqual(await get([link]), { ...benefit, periodCents: 10000 });
 	for (const links of [[], [link, link], [{ ...link, source_account_id: "b" }], [{ ...link, state: "inactive" }]]) {
 		assert.equal(await get(links), undefined);
 	}
