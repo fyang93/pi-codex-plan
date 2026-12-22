@@ -14,7 +14,7 @@ Nov 17, 2026	Inactive	US$0.00 / US$22.00	-`;
 const paint: Paint = { fg: (_, text) => text, bold: text => text };
 const tagged: Paint = { ...paint, fg: (c, s) => `<${c}>${s}` };
 
-test("uses remaining cents, not issued credit, spent amount, or inactive rows; rejects incomplete data", () => {
+test("uses remaining cents, not issued credit, spent amount, or historical rows; rejects incomplete data", () => {
 	assert.deepEqual(parseGrants(table, benefit, now), [{ cents: 6105, issuedCents: 10000, expiresAt: benefit.expiresAt }]);
 	for (const invalid of ["", "US$100.00", "Received State Balance Expires", table + "\npartial",
 		table.replace("61.05", "1,001.00"), table.replace("61.05", "6,1.05"), table.replace("Dec 24", "Dec 32"),
@@ -77,11 +77,17 @@ test("a non-expiring grant has no countdown, and the bar uses its actual issued 
 });
 
 test("a fully spent current grant shows 100%, not an unknown balance or an expired grant", () => {
-	for (const state of ["Available", "Exhausted", "Used"]) {
+	for (const state of ["Available", "Inactive", "Exhausted", "Used"]) {
 		const grants = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
 		const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
 		assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit 2d ━+ 100% \$0\/\$100$/);
 	}
+});
+
+test("inactive grants with a positive balance or a different expiry stay excluded", () => {
+	const inactive = table.replace("Available", "Inactive");
+	assert.deepEqual(parseGrants(inactive, benefit, now), []);
+	assert.deepEqual(parseGrants(inactive.replace("61.05", "0.00").replace("Dec 24", "Dec 25"), benefit, now), []);
 });
 
 test("zero, unknown, expiring and expired are distinct, including on a cached view", () => {

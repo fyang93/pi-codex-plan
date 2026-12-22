@@ -70,8 +70,8 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 		const cents = money(remaining);
 		const issuedCents = money(issued);
 		if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(issuedCents) || cents > issuedCents) return;
-		// Spent rows can be historical. Only retain one that belongs to this benefit period.
-		const spent = (status === "Exhausted" || status === "Used") && !cents && end === benefitDay;
+		// Platform also labels spent grants Inactive. Keep only zero balances expiring this period.
+		const spent = (status === "Inactive" || status === "Exhausted" || status === "Used") && !cents && end === benefitDay;
 		if (!issuedCents || (status !== "Available" && !spent)) continue;
 		// Other grants have only a calendar date. Stop counting them at the start of that day.
 		const expiresAt = end === "-" ? null : end === benefitDay ? benefit.expiresAt : Date.parse(end);
