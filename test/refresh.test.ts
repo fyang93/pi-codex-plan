@@ -52,6 +52,7 @@ async function setup(t: TestContext) {
 			on: (name, handler) => handlers.set(name, handler),
 			registerCommand: (name, command) => commands.set(name, command),
 		} as any);
+		let choice = paste ? "Import table" : "Check balance";
 		let widget: string[] | undefined;
 		let tick: () => void;
 		const notifications: string[] = [];
@@ -62,10 +63,16 @@ async function setup(t: TestContext) {
 			setWidget: (_key: string, factory: any) => {
 				widget = factory?.({ requestRender: () => { renders++; } })?.render(160);
 			},
+			select: async (_title: string, options: string[]) => {
+				assert.ok(options.includes(choice));
+				return choice;
+			},
 			editor: async () => paste,
 			notify: (message: string) => notifications.push(message),
 		} };
 		return {
+			choose: (value: string) => { choice = value; },
+			completions: () => commands.get("codex").getArgumentCompletions("").map((item: { value: string }) => item.value),
 			widget: () => widget,
 			request: (provider: string, api: string) => handlers.get("before_provider_request")({ payload: { stream: true } }, { model: { provider, api } }),
 			notifications,
@@ -94,6 +101,37 @@ async function setup(t: TestContext) {
 	};
 }
 
+test("Platform login returns before the backend, ignores duplicates and can be cancelled", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	await s.start();
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	await writeFile(join(app.dir, "codex-plan-chrome"), "browse:0000000000000000");
+	app.respond(async url => {
+		await gate;
+		return Response.json(url.endsWith("/wham/usage") ? { account_id: "acct" } : { credits: [] });
+	});
+	try {
+		const result = await Promise.race([
+			s.command("credits").then(() => "returned"),
+			new Promise(resolve => setTimeout(() => resolve("blocked"), 100)),
+		]);
+		assert.equal(result, "returned");
+		assert.deepEqual(s.completions(), ["credits", "fast", "reset"]);
+		s.choose("Keep checking");
+		await s.command("credits");
+		assert.equal(s.notifications.filter(n => n.includes("Checking Platform")).length, 1);
+		s.choose("Cancel check");
+		await s.command("credits");
+		assert.match(s.notifications.at(-1)!, /Cancelled/);
+	} finally {
+		release();
+		await s.turn();
+	}
+	assert.match(s.notifications.at(-1)!, /Cancelled/);
+});
+
 test("imports only the linked period, shares the timestamp, and clears on org change or query failure", async t => {
 	const app = await setup(t);
 	let org = "org-1";
@@ -114,9 +152,9 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	});
 	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
 	await s.start();
-	assert.match(s.widget()![0], /Credits \? \(14d12h\)/);
+	assert.doesNotMatch(s.widget()![0], /Credits/);
 	await s.command("credits");
-	assert.match(s.widget()![0], /Credits 14d12h ━+ 27% \$73\.25\/\$100$/);
+	assert.doesNotMatch(s.widget()![0], /Credits|73\.25/);
 	assert.match(s.notifications.at(-1)!, /API credits \$73\.25 as of/);
 	const count = links;
 	const second = app.session();
@@ -131,13 +169,14 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	await writeFile(join(app.dir, "codex-plan-api-credits.json"), JSON.stringify(legacy));
 	await second.command();
 	assert.equal(second.widget()![0], s.widget()![0]);
+	assert.doesNotMatch(second.notifications.at(-1)!, /credits|73\.25/i);
 	org = "org-2";
 	await second.command();
-	assert.match(second.widget()![0], /Credits \? \(14d12h\)/);
+	assert.doesNotMatch(second.widget()![0], /Credits|73\.25/);
 	org = "org-1";
 	expires = "2026-12-24T12:00:47Z";
 	await second.command();
-	assert.match(second.widget()![0], /Credits \? \(44d12h\)/);
+	assert.doesNotMatch(second.widget()![0], /Credits|73\.25/);
 	failed = true;
 	await s.command();
 	assert.doesNotMatch(s.widget()![0], /Credits|73.25|login expired/);

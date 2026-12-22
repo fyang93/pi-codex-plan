@@ -31,8 +31,9 @@ export interface Snapshot<V> {
 export interface Fetched<V> { view: V; retryAt?: number }
 
 export function sharedRefresh<V>(name: string) {
-	const file = () => join(agentDir(), `${name}.json`);
-	const lockFile = () => join(agentDir(), `${name}.lock`);
+	const dir = agentDir(); // A pending refresh must never write into a different profile.
+	const file = () => join(dir, `${name}.json`);
+	const lockFile = () => join(dir, `${name}.lock`);
 	// Kept in memory as well, so throttling still works if the directory is not writable.
 	let state: Snapshot<V> | undefined;
 

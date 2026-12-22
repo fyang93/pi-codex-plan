@@ -11,7 +11,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { linkedBenefit, parseGrants, readCredits, saveCredits } from "./credits.ts";
+import { connectCredits, chromeProfile, disconnectCredits, refreshCredits } from "./chrome.ts";
+import { linkedBenefit, parseGrants, saveCredits } from "./credits.ts";
 import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
@@ -173,6 +174,7 @@ export default function (pi: ExtensionAPI) {
 	let refreshTimer: ReturnType<typeof setInterval> | undefined;
 	let hasLogin = false;
 	let refreshing: Promise<void> | undefined;
+	let connecting: AbortController | undefined;
 	// Shared by every pi session, so many open sessions cost no more requests than one.
 	const shared = sharedRefresh<QuotaView>("codex-plan-usage");
 	// AIHOT's reset calendar is account-independent and polled at most every 10 minutes.
@@ -199,7 +201,10 @@ export default function (pi: ExtensionAPI) {
 			timer?.unref?.();
 			// Keep idle countdowns current without fetching usage or duplicating the animation loop.
 			let tick: ReturnType<typeof setTimeout> | undefined;
-			const deadline = view.apiCredits?.expiresAt;
+			// Never display a manual snapshot as an automatic reading.
+			const visible = view.apiCredits?.verified && !view.apiCredits.stale ? view : { ...view, apiCredits: undefined };
+			const deadline = visible.apiCredits?.snapshot
+				? Math.min(visible.apiCredits.expiresAt, visible.apiCredits.snapshot.checkedAt + 6 * 60_000) : undefined;
 			const schedule = () => {
 				if (timer || !deadline) return;
 				const remaining = deadline - Date.now();
@@ -212,7 +217,8 @@ export default function (pi: ExtensionAPI) {
 			};
 			schedule();
 			return {
-				render: (width: number) => renderQuota(view, width, style),
+				render: (width: number) => renderQuota(deadline && deadline <= Date.now()
+					? { ...visible, apiCredits: undefined } : visible, width, style),
 				invalidate: () => {},
 				dispose: () => { clearInterval(timer); clearTimeout(tick); },
 			};
@@ -220,6 +226,8 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const fetchView = async (auth: CodexAuth, previous: QuotaView = {}): Promise<{ view: QuotaView }> => {
+		// Keep the complete refresh inside the shared lock lifetime.
+		const deadline = AbortSignal.timeout(24_000);
 		const [usage, credits, calendar] = await Promise.allSettled([
 			api<UsageResponse>(auth, "/wham/usage"),
 			api<ResetCreditsResponse>(auth, "/wham/rate-limit-reset-credits"),
@@ -230,7 +238,8 @@ export default function (pi: ExtensionAPI) {
 			const signal = AbortSignal.timeout(5_000);
 			const benefit = await linkedBenefit(auth.accountId, path => api(auth, path, { redirect: "error", signal }))
 				.catch(() => undefined);
-			if (benefit) apiCredits = await readCredits(auth.accountId, benefit);
+			if (benefit) apiCredits = await refreshCredits(auth.accountId, benefit,
+				AbortSignal.any([deadline, AbortSignal.timeout(16_000)]));
 		}
 		const available = credits.status === "fulfilled"
 			? (credits.value.credits ?? []).filter((credit) => credit.status === "available")
@@ -270,9 +279,12 @@ export default function (pi: ExtensionAPI) {
 				}
 				// Include the access token so a login refresh or re-login starts from a clean snapshot
 				// instead of reusing a cached "login expired" error for the same account.
-				const result = await shared.refresh(accountKey(`${auth.accountId ?? ""}\n${auth.access}`), minAge,
+				const result = await shared.refresh(accountKey(`balance-v4\n${auth.accountId ?? ""}\n${auth.access}`), minAge,
 					previous => fetchView(auth, previous));
 				view = result.view ?? {};
+				if (view.apiCredits?.verified && !(await chromeProfile())) {
+					view = { ...view, apiCredits: undefined };
+				}
 				render(ctx, true);
 			} finally {
 				refreshing = undefined;
@@ -310,6 +322,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
+		connecting?.abort();
 		stopTimers();
 		ctx.ui.setWidget(WIDGET_KEY, undefined);
 	});
@@ -318,7 +331,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Codex plan: refresh limits, import API credits, redeem a reset, or toggle fast mode",
 		getArgumentCompletions: (prefix: string) => {
 			const items = [
-				{ value: "credits", label: "credits", description: "Import API credit balances from OpenAI Credit Grants" },
+				{ value: "credits", label: "credits", description: "Manage API credits" },
 				{ value: "fast", label: "fast", description: "Toggle priority processing (may cost more)" },
 				{ value: "reset", label: "reset", description: "List banked resets and redeem one" },
 			].filter((item) => item.value.startsWith(prefix));
@@ -346,13 +359,87 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
+			let action: string | undefined;
+			if (command === "credits") {
+				if (!ctx.hasUI) return;
+				const title = view.apiCredits?.snapshot
+					? apiSegment(view.apiCredits, Date.now()).plain : "API credits";
+				if (connecting) {
+					if (await ctx.ui.select(title, ["Keep checking", "Cancel check"]) === "Cancel check") {
+						connecting?.abort();
+						ctx.ui.notify("Cancelled Platform sign-in.", "info");
+					}
+					return;
+				}
+				const options = await chromeProfile()
+					? ["Check balance", "Disconnect Chrome"]
+					: ["Connect Chrome", "Import table"];
+				action = await ctx.ui.select(title, options);
+				if (!action) return;
+			} else if (command && command !== "reset") {
+				ctx.ui.notify("Use /codex credits, /codex fast or /codex reset.", "info");
+				return;
+			}
+
+			if (action === "Check balance" || action === "Connect Chrome") {
+				if (connecting) return;
+				const controller = connecting = new AbortController();
+				const { signal } = controller;
+				const login = action !== "Check balance";
+				ctx.ui.notify(login ? "Checking your current Chrome sign-in via Pi Browse. A temporary background tab will close after verification." :
+					"Checking Platform in the background. You can continue chatting.", "info");
+				void (async () => {
+					await refreshNow(ctx);
+					signal.throwIfAborted();
+					const account = view.usage?.account_id;
+					const benefit = view.apiCredits;
+					if (!account || !benefit || benefit.expiresAt <= Date.now()) {
+						ctx.ui.notify("No verified linked API benefit in this session.", "warning");
+						return;
+					}
+					if (login) {
+						await connectCredits(account, benefit, AbortSignal.any([signal, AbortSignal.timeout(16_000)]));
+						signal.throwIfAborted();
+						await refreshNow(ctx);
+					}
+					signal.throwIfAborted();
+					const current = view.apiCredits;
+					if (current?.verified && current.snapshot) {
+						ctx.ui.notify(apiSegment(current, Date.now()).plain, "info");
+					} else ctx.ui.notify("Could not verify Platform. Check your sign-in and organization.", "warning");
+				})().catch(() => {
+					if (!signal.aborted) ctx.ui.notify(login ? "Check Pi Browse, your Platform sign-in and the selected organization. No browser connection saved." :
+						"Chrome balance check failed.", "warning");
+				}).finally(() => { if (connecting === controller) connecting = undefined; });
+				return;
+			}
+
+			if (action === "Disconnect Chrome") {
+				connecting?.abort();
+				try {
+					await disconnectCredits();
+					await refreshNow(ctx);
+					ctx.ui.notify("Platform balance disconnected.", "info");
+				} catch (error) {
+					ctx.ui.notify(error instanceof Error ? error.message : "Disconnect failed.", "warning");
+				}
+				return;
+			}
+
+			if (!command && await chromeProfile()) {
+				void refreshNow(ctx).then(() => {
+					const balance = view.apiCredits?.verified ? apiSegment(view.apiCredits, Date.now()).plain : "API balance unavailable.";
+					ctx.ui.notify(hasLogin ? balance : "Log in to Codex with /login.", hasLogin ? "info" : "warning");
+				}).catch(() => ctx.ui.notify("Could not refresh Codex limits.", "warning"));
+				return;
+			}
 			if (command !== "reset") {
 				await refreshNow(ctx);
 				if (!hasLogin) {
 					ctx.ui.notify("pi is not logged in to a ChatGPT (Codex) account. Run /login and pick ChatGPT.", "error");
 					return;
 				}
-				if (command === "credits") {
+				if (action === "Import table") {
 					const account = view.usage?.account_id;
 					const benefit = view.apiCredits;
 					if (!ctx.hasUI || !account || !benefit || benefit.expiresAt <= Date.now()) {
@@ -376,7 +463,8 @@ export default function (pi: ExtensionAPI) {
 					}
 					await refreshNow(ctx);
 				}
-				const balance = view.apiCredits ? " " + apiSegment(view.apiCredits, Date.now()).plain : "";
+				const balance = view.apiCredits && (view.apiCredits.verified || action === "Import table")
+					? " " + apiSegment(view.apiCredits, Date.now()).plain : "";
 				ctx.ui.notify(`Codex ${view.usage?.plan_type ?? ""} limits refreshed; ${view.resets ?? 0} banked reset(s).${balance}`, "info");
 				return;
 			}

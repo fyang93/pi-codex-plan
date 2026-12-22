@@ -191,6 +191,7 @@ function creditTotals(credits: ApiCredits, now: number) {
 export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "bar" | "balance" | "summary" | "compact" = "details"): Segment {
 	const { snapshot, expiresAt } = credits;
 	if (expiresAt <= now) return textSegment("Credits expired", "error");
+	if (credits.stale && mode !== "details") return textSegment("Credits ?", "warning");
 	const { total, issued, next, expiring } = creditTotals(credits, now);
 	const remaining = next - now;
 	const color = remaining <= WARNING_AT_MS ? "error" : remaining <= 7 * 86_400_000 ? "warning" : "muted";
@@ -198,6 +199,7 @@ export function apiSegment(credits: ApiCredits, now: number, mode: "details" | "
 	if (mode === "details") {
 		const label = snapshot ? `API credits ${usd(total)} as of ${localDay(snapshot.checkedAt)} ${localTime(snapshot.checkedAt)}`
 			: "API credits ?";
+		if (credits.stale && snapshot) return textSegment(label + " (stale)", "warning");
 		if (snapshot && !total) return textSegment(label, "dim");
 		if (!Number.isFinite(next)) return textSegment(label, "muted");
 		const time = next === expiresAt ? " " + localTime(next) : "";

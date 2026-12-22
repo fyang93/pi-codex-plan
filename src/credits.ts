@@ -16,6 +16,8 @@ interface Grant {
 }
 
 export interface ApiCredits extends ApiBenefit {
+	stale?: boolean;
+	verified?: boolean;
 	snapshot?: { checkedAt: number; grants: Grant[] };
 }
 
@@ -81,12 +83,18 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 }
 
 const file = () => join(agentDir(), "codex-plan-api-credits.json");
-const key = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org, benefit.expiresAt]));
+export const creditKey = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org, benefit.expiresAt]));
 
 export async function readCredits(account: string, benefit: ApiBenefit): Promise<ApiCredits> {
 	try {
-		const saved = JSON.parse(await readFile(file(), "utf8"));
-		if (saved.key === key(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
+		return decodeCredits(account, benefit, await readFile(file(), "utf8"));
+	} catch { return benefit; }
+}
+
+export function decodeCredits(account: string, benefit: ApiBenefit, json: string): ApiCredits {
+	try {
+		const saved = JSON.parse(json);
+		if (saved.key === creditKey(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
 			&& Array.isArray(saved.grants) && saved.grants.every((g: Grant) => Number.isSafeInteger(g.cents)
 				&& g.cents >= 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt))
 				&& (g.issuedCents === undefined ? g.cents > 0 : Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents))) {
@@ -94,16 +102,18 @@ export async function readCredits(account: string, benefit: ApiBenefit): Promise
 			const [grant] = saved.grants;
 			if (saved.grants.length === 1 && grant.issuedCents === undefined && grant.expiresAt === benefit.expiresAt
 				&& benefit.periodCents && grant.cents <= benefit.periodCents) grant.issuedCents = benefit.periodCents;
-			return { ...benefit, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt } };
+			// Older snapshots may have been collected by the retired browser reader.
+			const stale = saved.manual !== true || Date.now() - saved.checkedAt > 5 * 60_000;
+			return { ...benefit, stale, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt } };
 		}
 	} catch { /* No matching import. */ }
 	return benefit;
 }
 
-export async function saveCredits(account: string, benefit: ApiBenefit, grants: Grant[]) {
+export async function saveCredits(account: string, benefit: ApiBenefit, grants: Grant[], checkedAt = Date.now()) {
 	const tmp = file() + "." + randomUUID() + ".tmp";
 	try {
-		await writeFile(tmp, JSON.stringify({ key: key(account, benefit), checkedAt: Date.now(), grants }), { mode: 0o600 });
+		await writeFile(tmp, JSON.stringify({ key: creditKey(account, benefit), manual: true, checkedAt, grants }), { mode: 0o600 });
 		await rename(tmp, file());
 	} finally {
 		await rm(tmp, { force: true });

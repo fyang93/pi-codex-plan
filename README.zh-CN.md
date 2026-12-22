@@ -33,16 +33,12 @@ pi install git:github.com/norepfy/pi-codex-plan
 
 | 命令 | 作用 |
 |---|---|
-| `/codex` | 刷新套餐额度、API 权益到期时间并显示上次导入的余额 |
-| `/codex credits` | 导入关联组织的 API 额度发放表（不是 API Key） |
+| `/codex` | 刷新套餐额度、API 权益期限及关联组织余额（启用自动刷新后） |
+| `/codex credits` | 查看余额，按当前状态管理连接、取消查询或导入表格 |
 | `/codex fast` | 切换全局快速模式（默认关闭），设置会在下次启动时恢复；启用时 Codex 字样会显示彩色动效。仅对支持优先处理的 OpenAI/Codex Responses 模型生效，可能消耗更多额度或产生更高的 API 费用。 |
 | `/codex reset` | 列出重置卡（最快过期的在前）并兑换一张 |
 
-**API 额度**：ChatGPT 只提供订阅权益期限，不能用月度发放额代替剩余金额。运行 `/codex credits`，核对 [Credit Grants](https://platform.openai.com/settings/organization/billing/credit-grants) 所属组织，复制英文美元表格（从 `Received` 表头到最后一行）到弹出的编辑框。只保存金额、期限、导入时间和账号/组织/周期标识的哈希，不保存原文。**余额不是实时的**，有 API 消耗后需重新导入；`as of` 是导入时间，`?` 表示本期未导入。
-
-`Credits 13d7h ━━━━━━━━━━━━━ 3% $96.58/$100` 和 5h、Week 一样显示**已用比例**：发放 $100，剩余 $96.58，已用 $3.42。进度按未过期批次的合计金额计算。标题、到期倒计时和进度条都按剩余比例着色，规则与 Week 相同。收起进度条后，括号内的到期信息在 7 天内变黄、24 小时内变红。终端变窄时先省略发放总额，再收起 Credits 进度条。
-
-窄屏下的 `$150 ($100 in 1d22h)` 表示共剩 150 美元，其中 100 美元将在 1 天 22 小时后到期。只有日期的批次显示日期，无到期日则不显示倒计时。用 `/codex` 查看导入时间、到期时间（本机时区）和分批到期金额。只有日期、没有确切时间的其他批次从到期日零点起不再计入；切换账号、组织或权益周期后不沿用旧余额。
+**API Credits（可选）**：自动刷新余额需要 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 后，选择 `/codex credits` → `Connect Chrome`。未连接时隐藏余额。
 
 额度每 5 分钟刷新一次，每轮对话结束后也会刷新（最多每分钟一次）。所有打开的 pi 会话共用一份快照（pi agent 目录下的 `codex-plan-usage.json`，由锁文件保护），所以同时开多个会话也不会比单个会话多发请求。`/codex` 总是直接查询后端。兑换前需要确认，**默认选项是取消**，因为兑换会用掉这张卡。
 

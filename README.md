@@ -42,22 +42,12 @@ endpoints used here. Keep the `openai-codex` login for quota queries and reset r
 
 | Command | What it does |
 |---|---|
-| `/codex` | Refresh limits and API benefit expiry; show the last imported balance |
-| `/codex credits` | Import the linked organization’s USD Credit Grants table (not an API key) |
+| `/codex` | Refresh limits, API benefit expiry and the linked balance when enabled |
+| `/codex credits` | View the balance and manage connections, cancel a check or import a table |
 | `/codex fast` | Toggle priority processing globally (off by default); the setting is restored on startup. The Codex label animates in color when enabled. Supported OpenAI/Codex Responses models may consume more credits or incur higher API charges. |
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
 
-**API credits**: ChatGPT supplies the subscription expiry, not the remaining balance. Run `/codex credits`,
-verify the organization on [Credit Grants](https://platform.openai.com/settings/organization/billing/credit-grants),
-then paste the English USD table from the `Received` header through the last row into the editor.
-Only amounts, expiries, import time and a hash of the account, organization and period are saved in the import file.
-**Not a live balance**: reimport after spending. `as of` marks the import time; `?` means no matching snapshot.
-
-`Credits 13d7h ━━━━━━━━━━━━━ 3% $96.58/$100` shows **usage** like 5h and Week: $3.42 spent, $96.58 left of $100 issued. The bar uses the totals from unexpired grants. The label, countdown and bar use the same remaining-percent colors as Week. In the compact balance view, the expiry turns amber within seven days and red within one day. On narrow screens the issued amount disappears first, then the Credits bar.
-
-`$150 ($100 in 1d22h)` is the compact view when only $100 of the $150 balance expires in one day and 22 hours. Date-only grants show a calendar date; grants without an expiry have no countdown. Use `/codex` for the import time, exact local expiry and partial amounts.
-Other grants with date-only expiries stop counting at local midnight on that date. A different account, organization
-or benefit period never inherits the snapshot.
+**API credits (optional):** Automatic balance checks require [pi-browse](https://github.com/norepfy/pi-browse). Sign in to OpenAI Platform in Chrome, then select `/codex credits` → `Connect Chrome`. The balance stays hidden until connected.
 
 The limits refresh every five minutes and after each turn (at most once a minute). All open pi sessions
 share one snapshot (`codex-plan-usage.json` in the pi agent directory, guarded by a lock file), so running
