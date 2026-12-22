@@ -180,9 +180,8 @@ function creditTotals(credits: ApiCredits, now: number) {
 	const total = active.reduce((sum, g) => sum + g.cents, 0);
 	const issued = active.every(g => g.issuedCents !== undefined)
 		? active.reduce((sum, g) => sum + g.issuedCents!, 0) : 0;
-	// A spent grant still counts towards usage, but not the next amount at risk.
-	const upcoming = total ? active.filter(g => g.cents > 0) : active;
-	const next = Math.min(...upcoming.map(g => g.expiresAt ?? Infinity));
+	// With nothing left at risk, count down the benefit period, not an unrelated spent grant.
+	const next = total ? Math.min(...active.filter(g => g.cents > 0).map(g => g.expiresAt ?? Infinity)) : expiresAt;
 	const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
 	return { total, issued, next, expiring };
 }

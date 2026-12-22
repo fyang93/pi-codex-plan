@@ -49,6 +49,8 @@ endpoints used here. Keep the `openai-codex` login for quota queries and reset r
 
 **API credits (optional):** Automatic balance checks require [pi-browse](https://github.com/norepfy/pi-browse). Sign in to OpenAI Platform in Chrome, then select `/codex credits` → `Connect Chrome`. The balance stays hidden until connected.
 
+Once Chrome confirms the current grant is spent and the organization has no remaining balance, automatic Chrome checks pause. The bar keeps showing $0 and the time left in the benefit period. Checks resume on a new period, not a Codex reset. After a top-up, run `/codex` or select `/codex credits` → `Check balance` to check immediately.
+
 The limits refresh every five minutes and after each turn (at most once a minute). All open pi sessions
 share one snapshot (`codex-plan-usage.json` in the pi agent directory, guarded by a lock file), so running
 many sessions sends no more requests than running one. `/codex` always queries the backend.

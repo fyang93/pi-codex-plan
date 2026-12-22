@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -237,6 +237,109 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	failed = true;
 	await s.command();
 	assert.doesNotMatch(s.widget()![0], /Credit|73.25|login expired/);
+});
+
+async function spentSession(t: TestContext) {
+	const app = await setup(t);
+	const native = join(app.dir, "git/github.com/norepfy/pi-browse/native");
+	await mkdir(native, { recursive: true });
+	const client = join(native, "client.mjs");
+	await writeFile(client, `
+		export let calls = 0;
+		export let table;
+		export function set(value) { table = value; }
+		export function request() { calls++; return table; }
+	`);
+	const chrome = await import(client);
+	const header = "Received State Balance Expires\n";
+	const spent = header + "Oct 24, 2026 Inactive $0.00 / $100.00 Nov 24, 2026";
+	chrome.set(spent);
+	let expires = "2026-11-24T12:00:00Z";
+	let usage = 0;
+	app.respond(url => {
+		if (url.includes("/benefits/")) return Response.json({ benefit: { currency: "USD", expires_at: expires, period_credit_amount_usd: "100" } });
+		if (url.includes("/product-account-links/")) return Response.json({ links: [
+			{ source_account_id: "acct", destination_type: "api_org", state: "active", destination_account_id: "org-1" },
+		] });
+		if (url.endsWith("/wham/usage")) return Response.json({ account_id: "acct",
+			rate_limit: { primary_window: { used_percent: ++usage, limit_window_seconds: 18_000 } } });
+		if (url.endsWith("/consume")) return Response.json({ code: "reset" });
+		if (url.endsWith("/rate-limit-reset-credits")) return Response.json({ credits: [{ id: "card", status: "available" }] });
+		return Response.json({ credits: [] });
+	});
+	const first = app.session();
+	await first.start();
+	first.choose("Connect Chrome");
+	await first.command("credits");
+	await t.waitFor(() => assert.match(first.widget()![0], /100% \$0\/\$100/));
+	assert.equal(chrome.calls, 1);
+	return { app, first, chrome, header, spent, usage: () => usage, renew: () => { expires = "2026-12-24T12:00:00Z"; } };
+}
+
+test("spent grants stay visible across sessions and quota resets without rechecking Chrome", async t => {
+	const { app, first, chrome, usage } = await spentSession(t);
+	const checkedAt = app.now();
+	const initialUsage = usage();
+
+	app.advance(8 * 60_000);
+	await first.tick();
+	assert.match(first.widget()![0], /Credit 14d11h ━+ 100% \$0\/\$100/);
+	app.advance(60_000);
+	const second = app.session();
+	await second.start();
+	app.advance(60_000);
+	await second.turn();
+	assert.equal(usage(), initialUsage + 3);
+	assert.match(second.widget()![0], new RegExp("5h ━+ " + usage() + "%"));
+	assert.match(second.widget()![0], /100% \$0\/\$100/);
+	assert.equal(chrome.calls, 1);
+	const saved = JSON.parse(await readFile(join(app.dir, "codex-plan-usage.json"), "utf8"));
+	assert.equal(saved.view.apiCredits.snapshot.checkedAt, checkedAt);
+
+	t.mock.method(first.ui, "select", async (_title: string, options: string[]) => options.at(-1));
+	await first.command("reset");
+	assert.equal(first.notifications.at(-1), "Reset applied.");
+	assert.equal(usage(), initialUsage + 4);
+	assert.equal(chrome.calls, 1);
+});
+
+test("/codex detects a top-up and resumes automatic balance checks", async t => {
+	const { app, first, chrome, spent } = await spentSession(t);
+	chrome.set(spent + "\nNov 10, 2026 Available $5.00 / $5.00 -");
+	await first.command();
+	await t.waitFor(() => assert.match(first.widget()![0], /\$5\/\$105/));
+	assert.equal(chrome.calls, 2);
+	chrome.set(spent);
+	app.advance(60_000);
+	await first.turn();
+	assert.equal(chrome.calls, 3);
+	assert.match(first.widget()![0], /100% \$0\/\$100/);
+});
+
+test("renewal resumes checks even if the new grant hasn't posted yet", async t => {
+	const { app, first, chrome, header, renew } = await spentSession(t);
+	renew();
+	app.advance(60_000);
+	await first.turn();
+	assert.equal(chrome.calls, 2);
+	chrome.set(header + "Nov 24, 2026 Available $100.00 / $100.00 Dec 24, 2026");
+	app.advance(60_000);
+	await first.turn();
+	assert.match(first.widget()![0], /\$100\/\$100/);
+	assert.equal(chrome.calls, 3);
+});
+
+test("a failed Check balance hides a cached zero and retries next turn", async t => {
+	const { app, first, chrome, header } = await spentSession(t);
+	chrome.set("unreadable");
+	first.choose("Check balance");
+	await first.command("credits");
+	await t.waitFor(() => assert.match(first.notifications.at(-1)!, /Could not verify/));
+	assert.doesNotMatch(first.widget()![0], /\$0/);
+	chrome.set(header + "Oct 24, 2026 Available $1.00 / $100.00 Nov 24, 2026");
+	app.advance(60_000);
+	await first.turn();
+	assert.match(first.widget()![0], /\$1\/\$100/);
 });
 
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {

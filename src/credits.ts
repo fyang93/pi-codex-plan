@@ -21,6 +21,15 @@ export interface ApiCredits extends ApiBenefit {
 	snapshot?: { checkedAt: number; grants: Grant[] };
 }
 
+/** A new period can appear before its grant posts. Require a matching grant, not just a zero sum. */
+export function verifiedSpent(credits: ApiCredits): boolean {
+	const grants = credits.snapshot?.grants;
+	return credits.verified === true && !credits.stale && Array.isArray(grants)
+		&& grants.every(g => g?.cents === 0)
+		&& grants.some(g => g.expiresAt === credits.expiresAt && (g.issuedCents ?? 0) > 0
+			&& (credits.periodCents === undefined || g.issuedCents === credits.periodCents));
+}
+
 interface Link {
 	source_account_id: string;
 	destination_type: string;

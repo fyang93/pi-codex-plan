@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkedBenefit, parseGrants } from "../src/credits.ts";
+import { linkedBenefit, parseGrants, verifiedSpent } from "../src/credits.ts";
 import { apiSegment, renderQuota, type Paint } from "../src/quota.ts";
 
 const now = new Date(2026, 11, 22, 14, 0).getTime();
@@ -81,6 +81,19 @@ test("a fully spent current grant shows 100%, not an unknown balance or an expir
 		const grants = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
 		const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
 		assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit 2d ━+ 100% \$0\/\$100$/);
+	}
+});
+
+test("pausing needs a verified spent period grant and no other balance", () => {
+	const grant = { cents: 0, issuedCents: 10000, expiresAt: benefit.expiresAt };
+	const other = { ...grant, issuedCents: 500, expiresAt: now + 3600_000 };
+	const credits = { ...benefit, verified: true, periodCents: 10000, snapshot: { checkedAt: now, grants: [other, grant] } };
+	assert.equal(verifiedSpent(credits), true);
+	assert.match(renderQuota({ apiCredits: credits }, 90, paint, now)[0], /Credit 2d ━+ 100% \$0\/\$105$/);
+	assert.equal(verifiedSpent({ ...credits, stale: true }), false);
+	assert.equal(verifiedSpent({ ...credits, verified: undefined }), false);
+	for (const grants of [[], [other], [{ ...other, expiresAt: grant.expiresAt }], [grant, { ...other, cents: 1 }]]) {
+		assert.equal(verifiedSpent({ ...credits, snapshot: { checkedAt: now, grants } }), false);
 	}
 });
 

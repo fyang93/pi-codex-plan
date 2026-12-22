@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type ApiBenefit, type ApiCredits, parseGrants, readCredits } from "./credits.ts";
+import { type ApiBenefit, type ApiCredits, parseGrants, readCredits, verifiedSpent } from "./credits.ts";
 import { accountKey, agentDir } from "./shared.ts";
 
 const marker = () => join(agentDir(), "codex-plan-chrome");
@@ -40,9 +40,12 @@ export async function disconnectCredits() {
 	await rm(marker(), { force: true });
 }
 
-export async function refreshCredits(account: string, benefit: ApiBenefit, signal: AbortSignal): Promise<ApiCredits> {
+export async function refreshCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, previous?: ApiCredits): Promise<ApiCredits> {
 	const id = await chromeProfile();
 	if (!id || id !== identity(account, benefit) || benefit.expiresAt <= Date.now()) return readCredits(account, benefit);
+	// Only automatic checks pass a previous reading from the same account's shared snapshot.
+	if (previous?.org === benefit.org && previous.expiresAt === benefit.expiresAt
+		&& previous.periodCents === benefit.periodCents && verifiedSpent(previous)) return previous;
 	try {
 		const first = initial;
 		initial = undefined;
