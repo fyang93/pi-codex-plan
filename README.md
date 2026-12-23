@@ -1,6 +1,6 @@
 # pi-codex-plan
 
-[English](README.md) · [中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh.md)
 
 A [pi](https://pi.dev) extension for the ChatGPT (Codex) plan pi is logged into:
 

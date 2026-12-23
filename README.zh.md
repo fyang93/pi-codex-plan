@@ -1,6 +1,6 @@
 # pi-codex-plan
 
-[English](README.md) · [中文](README.zh-CN.md)
+[English](README.md) · [简体中文](README.zh.md)
 
 一个 [pi](https://pi.dev) 扩展，管理 pi 已登录的 ChatGPT（Codex）套餐：
 

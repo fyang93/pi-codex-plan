@@ -1,7 +1,7 @@
 {
 	"name": "pi-codex-plan",
 	"private": true,
-	"version": "0.2.3",
+	"version": "0.2.4",
 	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
 	"license": "SEE LICENSE IN LICENSE",
@@ -22,7 +22,7 @@
 	"bugs": {
 		"url": "https://github.com/norepfy/pi-codex-plan/issues"
 	},
-	"files": ["src", "README.zh-CN.md"],
+	"files": ["src", "README.zh.md"],
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*"
 	},
