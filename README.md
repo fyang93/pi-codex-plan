@@ -9,11 +9,13 @@ A [pi](https://pi.dev) extension for the ChatGPT (Codex) plan pi is logged into:
 - **`/codex reset`** — list the banked rate-limit resets and redeem one.
 
 ```
-Codex │ 5h 2h30m ━━━━━━━━━━━━━━━━━━ 12% │ Week 3d4h ━━━━━━━━━━━━━━━━━ 59% │ 2 resets │ reset 12-20 02:00–08:00
+Codex │ 5h 2h30m ██        ┃        12% │ Week 3d4h █████████┃        59% │ 2 resets │ reset 12-20 02:00–08:00
 ```
 
 The line follows your ChatGPT login, not the selected model, so it also shows under routers and other providers.
 Bars show how much is used and turn amber over 50% and red over 75%.
+Each rate-limit bar also draws a `┃` marker at the elapsed fraction of its window (linear pace).
+By default bars use a block style (`█`/`▌` on a subtle `toolPendingBg` track); set `PI_CODEX_PLAN_BAR=line` to switch to the thin `━` bar style (with the same `┃` pace marker).
 The reset count turns amber if any available reset expires within 14 days, or red within 7 days (inclusive);
 within 24 hours it uses the same animated four-color gradient as the fast-mode title.
 The announced reset sits after the banked resets, in your local time (`reset card` when it is a reset-card grant

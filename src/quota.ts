@@ -51,6 +51,8 @@ export interface Paint {
 	codexTitle?(): string;
 	/** Optional moving-logo gradient for the announced reset; falls back to the accent color. */
 	gradient?(text: string): string;
+	/** Optional background tint for the unfilled track of a progress bar (and behind `▌` / `┃`). */
+	track?(text: string): string;
 }
 
 export const WARNING_AT_MS = 24 * 3600 * 1000;
@@ -89,10 +91,12 @@ export function remainingColor(remaining: number): Color {
 	return remaining < 25 ? "error" : remaining < 50 ? "warning" : "muted";
 }
 
+export type BarStyle = "block" | "line";
+
 /** Plain-text segments (no color codes), so widths can be measured before painting. */
 interface Segment {
 	plain: string;
-	paint: (paint: Paint, barWidth: number) => string;
+	paint: (paint: Paint, barWidth: number, barStyle: BarStyle) => string;
 	bar?: number;
 }
 
@@ -124,23 +128,103 @@ const DETAILS: Detail[] = [
 	{ title: false, bar: false, resetTime: false, resets: false, nextReset: false, windows: 1, api: "hidden" },
 ];
 
-/** pi-sub-bar's default window: bold title, plain reset time, a heavy bar, the used percent. */
+/** Elapsed fraction of a rate-limit window, clamped to [0, 1]. */
+function elapsedRatio(window: RateLimitWindow, now: number): number | undefined {
+	if (typeof window.limit_window_seconds !== "number" || window.limit_window_seconds <= 0) return undefined;
+	if (typeof window.reset_at !== "number" || !Number.isFinite(window.reset_at)) return undefined;
+	const total = window.limit_window_seconds * 1000;
+	const remaining = window.reset_at * 1000 - now;
+	return Math.max(0, Math.min(1, (total - remaining) / total));
+}
+
+/** Thin `pi-sub-bar` line bar (`━`) with an optional `┃` elapsed-time pace marker. */
+function renderLineBar(paint: Paint, color: Color, used: number, barWidth: number, pace?: number): string {
+	const filled = Math.round((used / 100) * barWidth);
+	const marker = pace === undefined ? -1 : Math.min(barWidth - 1, Math.max(0, Math.round(pace * (barWidth - 1))));
+	let result = "";
+	let runColor: Color | undefined;
+	let runText = "";
+	const flush = () => {
+		if (!runText) return;
+		result += runColor ? paint.fg(runColor, runText) : runText;
+		runText = "";
+	};
+	for (let i = 0; i < barWidth; i++) {
+		const isMarker = i === marker;
+		const ch = isMarker ? "┃" : "━";
+		const chColor: Color = isMarker ? "text" : i < filled ? color : "dim";
+		if (chColor !== runColor) {
+			flush();
+			runColor = chColor;
+		}
+		runText += ch;
+	}
+	flush();
+	return result;
+}
+
+/** Claude Code-style block bar (`█`/`▌` on a tinted track) with an optional `┃` elapsed-time pace marker. */
+function renderBar(paint: Paint, color: Color, used: number, barWidth: number, pace?: number, style: BarStyle = "block"): string {
+	if (style === "line") return renderLineBar(paint, color, used, barWidth, pace);
+	const halfUnits = Math.round((used / 100) * barWidth * 2);
+	const fullCells = Math.floor(halfUnits / 2);
+	const hasHalf = halfUnits % 2 === 1;
+	const marker = pace === undefined ? -1 : Math.min(barWidth - 1, Math.max(0, Math.round(pace * (barWidth - 1))));
+	let result = "";
+	let runColor: Color | undefined;
+	let runTrack = false;
+	let runText = "";
+	const flush = () => {
+		if (!runText) return;
+		const painted = runColor ? paint.fg(runColor, runText) : runText;
+		result += runTrack && paint.track ? paint.track(painted) : painted;
+		runText = "";
+	};
+	for (let i = 0; i < barWidth; i++) {
+		let ch: string;
+		let chColor: Color | undefined;
+		let chTrack = true;
+		if (i === marker) {
+			ch = "┃";
+			chColor = "dim";
+		} else if (i < fullCells) {
+			ch = "█";
+			chColor = color;
+			chTrack = false;
+		} else if (i === fullCells && hasHalf) {
+			ch = "▌";
+			chColor = color;
+		} else {
+			ch = " ";
+			chColor = undefined;
+		}
+		if (chColor !== runColor || chTrack !== runTrack) {
+			flush();
+			runColor = chColor;
+			runTrack = chTrack;
+		}
+		runText += ch;
+	}
+	flush();
+	return result;
+}
+
+/** Window segment: bold title, plain reset time, block bar with elapsed-time pace marker, and used percent. */
 function windowSegment(window: RateLimitWindow, now: number, detail: Detail): Segment {
 	const label = windowLabel(window.limit_window_seconds);
 	const reset = detail.resetTime && typeof window.reset_at === "number" ? formatDuration(window.reset_at * 1000 - now) : "";
-	return progressSegment(label, reset, window.used_percent ?? 0, detail.bar);
+	return progressSegment(label, reset, window.used_percent ?? 0, detail.bar, "", elapsedRatio(window, now));
 }
 
-function progressSegment(label: string, reset: string, percent: number, showBar: boolean, balance = ""): Segment {
+function progressSegment(label: string, reset: string, percent: number, showBar: boolean, balance = "", pace?: number): Segment {
 	const used = Math.max(0, Math.min(100, Math.round(percent)));
 	const color = remainingColor(100 - used);
 	const pct = `${used}%${balance ? " " + balance : ""}`;
 	return {
 		plain: `${label}${reset ? ` ${reset}` : ""}${showBar ? " " : ""} ${pct}`, // the bar sits before the percent
 		bar: showBar ? used : undefined,
-		paint: (paint, barWidth) => {
-			const filled = Math.round((used / 100) * barWidth);
-			const bar = showBar ? `${paint.fg(color, "━".repeat(filled))}${paint.fg("dim", "━".repeat(barWidth - filled))} ` : "";
+		paint: (paint, barWidth, barStyle) => {
+			const bar = showBar ? `${renderBar(paint, color, used, barWidth, pace, barStyle)} ` : "";
 			const head = paint.bold(paint.fg(color, label)) + (reset ? ` ${paint.fg(color, reset)}` : "");
 			return `${head} ${bar}${paint.fg(color, pct)}`;
 		},
@@ -265,7 +349,7 @@ const minWidth = (segments: Segment[]) => textWidth(segments) + barCount(segment
  * One line fitting `width` (pi refuses wider lines): the fullest detail that fits, with bars sharing
  * whatever width the text leaves. When nothing fits, an error is cut short, otherwise the line is empty.
  */
-export function renderQuota(view: QuotaView, width: number, paint: Paint, now = Date.now()): string[] {
+export function renderQuota(view: QuotaView, width: number, paint: Paint, now = Date.now(), barStyle: BarStyle = "block"): string[] {
 	const error = view.error && [...view.error];
 	let segments: Segment[] = [];
 	for (const detail of DETAILS) {
@@ -278,6 +362,6 @@ export function renderQuota(view: QuotaView, width: number, paint: Paint, now = 
 	if (!segments.length && error && width > 1) segments = [textSegment(`${error.slice(0, width - 1).join("")}…`, "dim")];
 	const bars = barCount(segments);
 	const barWidth = bars ? Math.max(MIN_BAR, Math.floor((width - textWidth(segments)) / bars)) : 0;
-	const line = segments.map((segment) => segment.paint(paint, barWidth)).join(paint.fg("dim", DIVIDER));
+	const line = segments.map((segment) => segment.paint(paint, barWidth, barStyle)).join(paint.fg("dim", DIVIDER));
 	return [line, paint.fg("dim", "─".repeat(Math.max(1, width)))]; // pi-sub-bar's bottom divider
 }
