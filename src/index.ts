@@ -14,7 +14,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { browserWarning, connectCredits, chromeProfile, disconnectCredits, refreshCredits } from "./chrome.ts";
 import { linkedBenefit, parseGrants, saveCredits, verifiedSpent } from "./credits.ts";
-import { apiSegment, type BarStyle, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
+import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
 import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
@@ -174,7 +174,6 @@ export default function (pi: ExtensionAPI) {
 	// Each replacement gets a fresh extension instance; pending requests can outlive this one.
 	let closed = false;
 	let fast = false;
-	const barStyle: BarStyle = process.env.PI_CODEX_PLAN_BAR === "line" ? "line" : "block";
 	pi.on("before_provider_request", ({ payload }, { model }) => {
 		if (!fast || !model || !payload || typeof payload !== "object" || Array.isArray(payload)) return;
 		if ((model.provider === "openai" && model.api === "openai-responses") ||
@@ -197,7 +196,6 @@ export default function (pi: ExtensionAPI) {
 		fg: (color, text) => theme.fg(color, text),
 		bold: (text) => theme.bold(text),
 		gradient: (text) => gradientText(text, Date.now() - start),
-		track: typeof theme.bg === "function" ? (text) => theme.bg("toolPendingBg", text) : undefined,
 	});
 
 	/** The plan line below the editor; hidden while pi is not logged in to ChatGPT. */
@@ -250,7 +248,7 @@ export default function (pi: ExtensionAPI) {
 					if (closed || disposed) return [];
 					try {
 						return renderQuota(deadline && deadline <= Date.now()
-							? { ...visible, apiCredits: undefined } : visible, width, style, Date.now(), barStyle);
+							? { ...visible, apiCredits: undefined } : visible, width, style);
 					} catch {
 						dispose();
 						return [];
