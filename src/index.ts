@@ -11,7 +11,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { connectCredits, chromeProfile, disconnectCredits, refreshCredits } from "./chrome.ts";
+import { browserWarning, connectCredits, chromeProfile, disconnectCredits, refreshCredits } from "./chrome.ts";
 import { linkedBenefit, parseGrants, saveCredits, verifiedSpent } from "./credits.ts";
 import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
@@ -161,6 +161,7 @@ function soonestFirst(credits: ResetCredit[]): ResetCredit[] {
 }
 
 export default function (pi: ExtensionAPI) {
+	const browseEntry = () => pi.getAllTools?.().find(tool => tool.name === "browse")?.sourceInfo?.path;
 	// Each replacement gets a fresh extension instance; pending requests can outlive this one.
 	let closed = false;
 	let fast = false;
@@ -276,7 +277,7 @@ export default function (pi: ExtensionAPI) {
 			const benefit = await linkedBenefit(auth.accountId, path => api(auth, path, { redirect: "error", signal }))
 				.catch(() => undefined);
 			if (benefit) apiCredits = await refreshCredits(auth.accountId, benefit,
-				AbortSignal.any([deadline, AbortSignal.timeout(16_000)]), checkBalance ? undefined : previous.apiCredits);
+				AbortSignal.any([deadline, AbortSignal.timeout(16_000)]), checkBalance ? undefined : previous.apiCredits, browseEntry());
 		}
 		const available = credits.status === "fulfilled"
 			? (credits.value.credits ?? []).filter((credit) => credit.status === "available")
@@ -446,7 +447,7 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					if (login) {
-						await connectCredits(account, benefit, AbortSignal.any([signal, AbortSignal.timeout(16_000)]));
+						await connectCredits(account, benefit, AbortSignal.any([signal, AbortSignal.timeout(16_000)]), browseEntry());
 						signal.throwIfAborted();
 						await refresh(ctx, "manual");
 					}
@@ -455,9 +456,8 @@ export default function (pi: ExtensionAPI) {
 					if (current?.verified && current.snapshot) {
 						notify(apiSegment(current, Date.now()).plain, "info");
 					} else notify("Could not verify Platform. Check your sign-in and organization.", "warning");
-				})().catch(() => {
-					if (!signal.aborted) notify(login ? "Check Pi Browse, your Platform sign-in and the selected organization. No browser connection saved." :
-						"Chrome balance check failed.", "warning");
+				})().catch(error => {
+					if (!signal.aborted) notify(browserWarning(error), "warning");
 				}).finally(() => { if (connecting === controller) connecting = undefined; }));
 				return;
 			}
