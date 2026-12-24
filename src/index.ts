@@ -10,16 +10,17 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { browserWarning, connectCredits, chromeProfile, disconnectCredits, refreshCredits } from "./chrome.ts";
+import { browserWarning, connectCredits, creditConnection, disconnectCredits, refreshCredits } from "./chrome.ts";
 import { linkedBenefit, parseGrants, saveCredits, verifiedSpent } from "./credits.ts";
 import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
-import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
+import { accountKey, agentDir, codexDir, sharedRefresh, writePrivate } from "./shared.ts";
 
 const BACKEND = "https://chatgpt.com/backend-api";
+const settingsFile = () => join(codexDir(), "settings.json");
 const WIDGET_KEY = "codex";
 const REFRESH_MS = 5 * 60_000;
 const AFTER_TURN_MIN_MS = 60_000;
@@ -189,9 +190,9 @@ export default function (pi: ExtensionAPI) {
 	let refreshing: Promise<void> | undefined;
 	let connecting: AbortController | undefined;
 	// Shared by every pi session, so many open sessions cost no more requests than one.
-	const shared = sharedRefresh<QuotaView>("codex-usage");
+	const shared = sharedRefresh<QuotaView>("usage");
 	// AIHOT's reset calendar is account-independent and polled at most every 10 minutes.
-	const resetCalendar = sharedRefresh<CalendarView>("codex-aihot");
+	const resetCalendar = sharedRefresh<CalendarView>("aihot");
 
 	const paint = (theme: ExtensionContext["ui"]["theme"], start = Date.now()): Paint => ({
 		fg: (color, text) => theme.fg(color, text),
@@ -348,7 +349,7 @@ export default function (pi: ExtensionAPI) {
 				if (closed) return;
 				// A timed-out lock wait may return a cached view, not a manual reading.
 				view = !minAge && !result.fetched ? { error: "unavailable" } : result.view ?? {};
-				if (view.apiCredits?.verified && !(await chromeProfile())) {
+				if (view.apiCredits?.verified && !(await creditConnection())) {
 					view = { ...view, apiCredits: undefined };
 				}
 				render(ctx, true);
@@ -371,7 +372,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		try {
-			fast = JSON.parse(await readFile(join(agentDir(), "codex-settings.json"), "utf8"))?.fast === true;
+			fast = JSON.parse(await readFile(settingsFile(), "utf8"))?.fast === true;
 		} catch {
 			fast = false;
 		}
@@ -422,14 +423,9 @@ export default function (pi: ExtensionAPI) {
 					);
 					if (closed || answer !== "Confirm") return;
 				}
-				const path = join(agentDir(), "codex-settings.json");
-				const temporary = `${path}.${randomUUID()}.tmp`;
 				try {
-					await mkdir(agentDir(), { recursive: true });
-					await writeFile(temporary, JSON.stringify({ fast: next }) + "\n", { mode: 0o600 });
-					await rename(temporary, path);
+					await writePrivate(settingsFile(), JSON.stringify({ fast: next }) + "\n");
 				} catch (error) {
-					await unlink(temporary).catch(() => {});
 					notify(`Could not save Codex fast mode: ${error instanceof Error ? error.message : String(error)}`, "error");
 					return;
 				}
@@ -451,7 +447,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					return;
 				}
-				const options = await chromeProfile()
+				const options = await creditConnection()
 					? ["Check balance", "Disconnect Chrome"]
 					: ["Connect Chrome", "Import table"];
 				if (closed) return;
@@ -519,7 +515,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (command !== "reset") {
-				const chrome = !command && await chromeProfile();
+				const chrome = !command && await creditConnection();
 				const report = () => {
 					const balance = view.apiCredits && (view.apiCredits.verified || action === "Import table")
 						? " " + apiSegment(view.apiCredits, Date.now()).plain : chrome ? " API balance unavailable." : "";

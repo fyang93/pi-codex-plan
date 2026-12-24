@@ -52,11 +52,13 @@ endpoints used here. Keep the `openai-codex` login for quota queries and reset r
 
 Once Chrome confirms the current grant is spent and the organization has no remaining balance, the bar hides it and automatic Chrome checks pause. Checks resume on a new period, not a Codex reset. After a top-up, run `/codex` or select `/codex credits` → `Check balance` to check immediately.
 
+Settings, imported credits and snapshots live in `codex/` under the Pi agent directory. `credits-connection` stores only a short account and organization fingerprint for automatic balance checks, not Chrome credentials.
+
 The limits refresh every five minutes and after each turn (at most once a minute). All open pi sessions
-share one snapshot (`codex-usage.json` in the pi agent directory, guarded by a lock file), so running
+share one snapshot (`codex/usage.json`, guarded by a lock file), so running
 many sessions sends no more requests than running one. `/codex` always queries the backend.
 
-The AIHOT calendar is shared the same way (`codex-aihot.json`) and read at most once every 10 minutes, with
+The AIHOT calendar is shared the same way (`codex/aihot.json`) and read at most once every 10 minutes, with
 `If-None-Match` so unchanged answers cost a 304 — opening many sessions does not multiply calendar requests.
 A `429` pauses calendar polling for its `Retry-After` (an hour when the header is missing), and any other
 failure backs off for 10 minutes.

@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import timers from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -16,6 +16,20 @@ const LOCK_POLL_MS = 250;
 const LOCK_POLLS = 100;
 
 export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
+export const codexDir = () => join(agentDir(), "codex");
+
+export async function writePrivate(path: string, contents: string) {
+	await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
+	const tmp = `${path}.${randomUUID()}.tmp`;
+	try {
+		await fs.writeFile(tmp, contents, { mode: 0o600, flag: "wx" });
+		await fs.rename(tmp, path);
+	} catch (error) {
+		await fs.rm(tmp, { force: true }).catch(() => {});
+		throw error;
+	}
+}
 
 /** Identifies the logged-in account and credential generation without storing the credential itself. */
 export const accountKey = (secret: string) => createHash("sha256").update(secret).digest("hex").slice(0, 16);
@@ -42,7 +56,7 @@ function liveOwner(pid: number): boolean {
 }
 
 export function sharedRefresh<V>(name: string) {
-	const dir = agentDir(); // A pending refresh must never write into a different profile.
+	const dir = codexDir(); // A pending refresh must never write into a different profile.
 	const file = () => join(dir, `${name}.json`);
 	const lockDir = join(dir, `${name}.lock`);
 	const newOwner = () => `${Date.now()}-${process.pid}-${randomUUID()}`;
@@ -113,7 +127,7 @@ export function sharedRefresh<V>(name: string) {
 		const owner = newOwner();
 		const tmp = `${lockDir}.${owner}`;
 		try {
-			await fs.mkdir(tmp, { mode: 0o700 });
+			await fs.mkdir(tmp, { recursive: true, mode: 0o700 });
 			await fs.writeFile(join(tmp, owner), "");
 		} catch {
 			// Without a writable agent directory, fall back to per-session throttling.

@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { accountKey, agentDir } from "./shared.ts";
+import { accountKey, codexDir, writePrivate } from "./shared.ts";
 
 export interface ApiBenefit {
 	org: string;
@@ -91,7 +90,7 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 	return grants;
 }
 
-const file = () => join(agentDir(), "codex-api-credits.json");
+const file = () => join(codexDir(), "api-credits.json");
 export const creditKey = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org, benefit.expiresAt]));
 
 export async function readCredits(account: string, benefit: ApiBenefit): Promise<ApiCredits> {
@@ -120,11 +119,5 @@ export function decodeCredits(account: string, benefit: ApiBenefit, json: string
 }
 
 export async function saveCredits(account: string, benefit: ApiBenefit, grants: Grant[], checkedAt = Date.now()) {
-	const tmp = file() + "." + randomUUID() + ".tmp";
-	try {
-		await writeFile(tmp, JSON.stringify({ key: creditKey(account, benefit), manual: true, checkedAt, grants }), { mode: 0o600 });
-		await rename(tmp, file());
-	} finally {
-		await rm(tmp, { force: true });
-	}
+	await writePrivate(file(), JSON.stringify({ key: creditKey(account, benefit), manual: true, checkedAt, grants }));
 }

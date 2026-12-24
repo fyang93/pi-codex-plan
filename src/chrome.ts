@@ -1,13 +1,13 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type ApiBenefit, type ApiCredits, parseGrants, readCredits, verifiedSpent } from "./credits.ts";
-import { accountKey, agentDir } from "./shared.ts";
+import { accountKey, agentDir, codexDir, writePrivate } from "./shared.ts";
 
-const marker = () => join(agentDir(), "codex-chrome");
+const marker = () => join(codexDir(), "credits-connection");
 const identity = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org]));
 
-export async function chromeProfile() {
+export async function creditConnection() {
 	const value = await readFile(marker(), "utf8").catch(() => "");
 	return /^browse:[0-9a-f]{16}$/.test(value) ? value.slice(7) : "";
 }
@@ -50,7 +50,7 @@ let initial: { id: string; period: number; snapshot: NonNullable<ApiCredits["sna
 export async function connectCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, browseEntry?: string) {
 	const id = identity(account, benefit);
 	const snapshot = await observe(benefit, signal, browseEntry);
-	await writeFile(marker(), "browse:" + id, { mode: 0o600 });
+	await writePrivate(marker(), "browse:" + id);
 	initial = { id, period: benefit.expiresAt, snapshot };
 }
 
@@ -60,7 +60,7 @@ export async function disconnectCredits() {
 }
 
 export async function refreshCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, previous?: ApiCredits, browseEntry?: string): Promise<ApiCredits> {
-	const id = await chromeProfile();
+	const id = await creditConnection();
 	if (!id || id !== identity(account, benefit) || benefit.expiresAt <= Date.now()) return readCredits(account, benefit);
 	// Only automatic checks pass a previous reading from the same account's shared snapshot.
 	if (previous?.org === benefit.org && previous.expiresAt === benefit.expiresAt
@@ -70,7 +70,7 @@ export async function refreshCredits(account: string, benefit: ApiBenefit, signa
 		initial = undefined;
 		const snapshot = first?.id === id && first.period === benefit.expiresAt && Date.now() - first.snapshot.checkedAt < 30_000
 			? first.snapshot : await observe(benefit, signal, browseEntry);
-		if (id === await chromeProfile()) return { ...benefit, snapshot, verified: true };
+		if (id === await creditConnection()) return { ...benefit, snapshot, verified: true };
 	} catch { /* No verified reading: hide the balance and never renew an old timestamp. */ }
 	return { ...benefit, stale: true };
 }
