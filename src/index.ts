@@ -139,8 +139,9 @@ async function api<T>(auth: CodexAuth, path: string, init?: RequestInit): Promis
 		if (response.status === 401 || response.status === 403) {
 			throw new HttpError(response.status, "ChatGPT session rejected (HTTP " + response.status + "). Re-login in pi with /login.");
 		}
-		const body = (await response.text().catch(() => "")).slice(0, 200);
-		throw new HttpError(response.status, `${init?.method ?? "GET"} ${path} failed: HTTP ${response.status}${body ? ` — ${body}` : ""}`);
+		// The backend may echo account details in error bodies.
+		await response.body?.cancel().catch(() => {});
+		throw new HttpError(response.status, `${init?.method ?? "GET"} ${path} failed: HTTP ${response.status}`);
 	}
 	return (await response.json()) as T;
 }
@@ -310,7 +311,11 @@ export default function (pi: ExtensionAPI) {
 	 * Show usage and banked resets; follows the login, never the selected model. Only queries the
 	 * backend if no pi session has done so within `minAge`; otherwise the shared snapshot is shown.
 	 */
-	const refresh = async (ctx: ExtensionContext, trigger: "turn" | "timer" | "manual" | "reset" = "turn") => {
+	const refresh = async (
+		ctx: ExtensionContext,
+		trigger: "turn" | "timer" | "manual" | "reset" = "turn",
+		getAuth = () => resolveAuth(ctx.modelRegistry),
+	) => {
 		const minAge = trigger === "timer" ? TIMER_MIN_AGE_MS : trigger === "turn" ? AFTER_TURN_MIN_MS : 0;
 		// Explicit requests and redemptions must fetch fresh quota, but only the former force Chrome.
 		if (!minAge) await refreshing?.catch(() => {});
@@ -327,7 +332,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				let auth: CodexAuth;
 				try {
-					auth = await resolveAuth(ctx.modelRegistry);
+					auth = await getAuth();
 					if (closed) return;
 				} catch {
 					hasLogin = false;
@@ -339,7 +344,7 @@ export default function (pi: ExtensionAPI) {
 				// Include the access token so a login refresh or re-login starts from a clean snapshot
 				// instead of reusing a cached "login expired" error for the same account.
 				const result = await shared.refresh(quotaKey(auth), minAge,
-					previous => fetchView(auth, trigger === "manual", previous, () => resolveAuth(ctx.modelRegistry)));
+					previous => fetchView(auth, trigger === "manual", previous, getAuth));
 				if (closed) return;
 				// A timed-out lock wait may return a cached view, not a manual reading.
 				view = !minAge && !result.fetched ? { error: "unavailable" } : result.view ?? {};
@@ -406,6 +411,17 @@ export default function (pi: ExtensionAPI) {
 
 			if (command === "fast") {
 				const next = !fast;
+				if (next) {
+					if (!ctx.hasUI) {
+						notify("Enabling Codex fast mode needs an interactive session.", "error");
+						return;
+					}
+					const answer = await ctx.ui.select(
+						"Enable fast mode globally? It may cost more on supported OpenAI and Codex models, including in future sessions.",
+						["Cancel", "Confirm"],
+					);
+					if (closed || answer !== "Confirm") return;
+				}
 				const path = join(agentDir(), "codex-plan-settings.json");
 				const temporary = `${path}.${randomUUID()}.tmp`;
 				try {
@@ -559,7 +575,7 @@ export default function (pi: ExtensionAPI) {
 				if (closed) return;
 				available = soonestFirst(await availableResets(auth));
 			} catch (error) {
-				notify(error instanceof Error ? error.message : String(error), "error");
+				notify(error instanceof HttpError ? error.message : "Could not load reset credits. Check your Codex login.", "error");
 				return;
 			}
 
@@ -588,20 +604,37 @@ export default function (pi: ExtensionAPI) {
 			const chosen = available[options.indexOf(picked)];
 			if (!chosen) return;
 
+			const account = auth.accountId || accessAccountId(auth.access);
+			const label = accountKey(account || auth.access).slice(0, 8);
 			// Cancel is listed first so it is the highlighted default.
-			const answer = await ctx.ui.select(`Redeem "${chosen.title?.trim() || "this reset"}"? This uses it up.`, [
-				"Cancel",
-				"Confirm",
-			]);
+			const answer = await ctx.ui.select(
+				`Account #${label}: Redeem "${chosen.title?.trim() || "this reset"}"? This uses it up.`,
+				["Cancel", "Confirm"],
+			);
 			if (closed) return;
 			if (answer !== "Confirm") {
 				notify("Cancelled. No reset was used.", "info");
 				return;
 			}
 
+			// Token renewal is safe only with a stable account ID. Check the file too:
+			// the provider registry can still hold the previous login.
+			const matches = (other: CodexAuth) => {
+				const claim = accessAccountId(other.access);
+				if (claim && other.accountId && claim !== other.accountId) return false;
+				return (other.accountId || claim) === account && (!!account || other.access === auth.access);
+			};
+			const stillLoggedIn = () => readAuth().then(matches, () => false);
+			const current = await resolveAuth(ctx.modelRegistry).catch(() => undefined);
+			if (!current || !matches(current) || !await stillLoggedIn()) {
+				notify("Account changed or unavailable. Cancelled without using a reset. Run /codex reset to select again.", "warning");
+				return;
+			}
+			if (closed) return;
+
 			let result: ConsumeResponse | undefined;
 			try {
-				result = await api<ConsumeResponse>(auth, "/wham/rate-limit-reset-credits/consume", {
+				result = await api<ConsumeResponse>(current, "/wham/rate-limit-reset-credits/consume", {
 					method: "POST",
 					redirect: "error",
 					headers: { "Content-Type": "application/json" },
@@ -626,14 +659,25 @@ export default function (pi: ExtensionAPI) {
 					notify("That reset was already used.", "warning");
 					return;
 				case "reset":
-					notify("Reset applied.", "info");
 					break;
 				default:
 					notify("Reset outcome unknown. The card may have been used. Check limits and remaining resets before redeeming another.", "warning");
 			}
 
-			await refresh(ctx, "reset");
-			if (!hasLogin || view.error || !view.usage || view.resets === undefined) {
+			// Track the actual reading, including a possible credential retry on GET.
+			let sameAccount = false;
+			await refresh(ctx, "reset", async () => {
+				const latest = await resolveAuth(ctx.modelRegistry);
+				sameAccount = matches(latest);
+				return latest;
+			});
+			const reported = view.usage?.account_id;
+			if (!sameAccount || (reported && reported !== account) || !await stillLoggedIn()) {
+				notify(`Account changed or unavailable. Could not verify the original account #${label}. The reset may have been used. Run /codex there before redeeming another.`, "warning");
+				return;
+			}
+			if (result?.code === "reset") notify("Reset applied.", "info");
+			if (view.error || !view.usage || view.resets === undefined) {
 				notify("Could not verify limits and remaining resets. Run /codex before redeeming another.", "warning");
 			}
 		},
