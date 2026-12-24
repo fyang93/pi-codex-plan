@@ -15,7 +15,7 @@ export async function creditConnection() {
 export function browserWarning(error: unknown) {
 	const message = error instanceof Error ? error.message : "";
 	if (message.startsWith("Chrome not connected") || message.startsWith("Chrome disconnected"))
-		return "Chrome disconnected. Run /pi-browse-setup.";
+		return "Chrome disconnected. Run /setup-browse.";
 	if (message.startsWith("Multiple pi-browse profiles")) return "Enable Pi Browse in only one Chrome profile.";
 	switch (message) {
 		case "Browser client unavailable": return "Pi Browse client unavailable. Install or update pi-browse and run /reload.";
