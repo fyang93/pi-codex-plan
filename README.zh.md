@@ -1,4 +1,4 @@
-# pi-codex-plan
+# pi-codex
 
 [English](README.md) · [简体中文](README.zh.md)
 
@@ -22,7 +22,7 @@ Codex │ 5h 2h30m ━━━━━━━━━━┃━━━━━━━ 12% �
 ## 安装
 
 ```bash
-pi install git:github.com/norepfy/pi-codex-plan
+pi install git:github.com/norepfy/pi-codex
 ```
 
 需要先通过 **`openai-codex`** 登录 ChatGPT：在 pi 里运行 `/login`，选择 **OpenAI Codex (legacy)**（即 `openai-codex` provider）。未登录此通道时，额度栏不显示。
@@ -38,13 +38,13 @@ pi install git:github.com/norepfy/pi-codex-plan
 | `/codex fast` | 切换全局快速模式（默认关闭），设置会在下次启动时恢复；启用时 Codex 字样会显示彩色动效。仅对支持优先处理的 OpenAI/Codex Responses 模型生效，可能消耗更多额度或产生更高的 API 费用。 |
 | `/codex reset` | 列出重置卡（最快过期的在前）并兑换一张 |
 
-**API Credits（可选）**：自动刷新余额需要 [pi-browse](https://github.com/norepfy/pi-browse)。在 Chrome 登录 OpenAI Platform 后，选择 `/codex credits` → `Connect Chrome`。未连接时隐藏余额。
+**API Credits（可选）**：自动刷新余额需要 [pi-browse](https://github.com/norepfy/pi-browse) ≥ 0.2.6。在 Chrome 登录 OpenAI Platform 后，选择 `/codex credits` → `Connect Chrome`。未连接时隐藏余额。
 
 当 Chrome 确认本期赠送额度已用完、组织余额为零时，额度栏会隐藏余额并暂停自动查询 Chrome。进入新权益周期后自动恢复查询，Codex 重置不会触发查余额。充值后可运行 `/codex` 或选择 `/codex credits` → `Check balance` 立即查询。
 
-额度每 5 分钟刷新一次，每轮对话结束后也会刷新（最多每分钟一次）。所有打开的 pi 会话共用一份快照（pi agent 目录下的 `codex-plan-usage.json`，由锁文件保护），所以同时开多个会话也不会比单个会话多发请求。`/codex` 总是直接查询后端。兑换前需要确认，**默认选项是取消**，因为兑换会用掉这张卡。
+额度每 5 分钟刷新一次，每轮对话结束后也会刷新（最多每分钟一次）。所有打开的 pi 会话共用一份快照（pi agent 目录下的 `codex-usage.json`，由锁文件保护），所以同时开多个会话也不会比单个会话多发请求。`/codex` 总是直接查询后端。兑换前需要确认，**默认选项是取消**，因为兑换会用掉这张卡。
 
-AIHOT 日历同样共用一份快照（`codex-plan-aihot.json`），最多每 10 分钟读一次，并带上 `If-None-Match`，内容没变时只返回 304；开再多会话也不会成倍请求。
+AIHOT 日历同样共用一份快照（`codex-aihot.json`），最多每 10 分钟读一次，并带上 `If-None-Match`，内容没变时只返回 304；开再多会话也不会成倍请求。
 收到 `429` 时按 `Retry-After` 暂停（没有该头则暂停 1 小时），其他失败也至少退避 10 分钟。
 
 ## 实现

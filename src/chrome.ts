@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { type ApiBenefit, type ApiCredits, parseGrants, readCredits, verifiedSpent } from "./credits.ts";
 import { accountKey, agentDir } from "./shared.ts";
 
-const marker = () => join(agentDir(), "codex-plan-chrome");
+const marker = () => join(agentDir(), "codex-chrome");
 const identity = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org]));
 
 export async function chromeProfile() {
@@ -37,7 +37,7 @@ async function observe(benefit: ApiBenefit, signal: AbortSignal, browseEntry?: s
 	const client = pathToFileURL(join(root, "native/client.mjs"));
 	const { request } = await import(client.href).catch(() => { throw Error("Browser client unavailable"); });
 	if (typeof request !== "function") throw Error("Browser client unavailable");
-	const text = await request({ session: "pi-codex-plan", op: "platformCredits", org: benefit.org }, signal, false);
+	const text = await request({ session: "pi-codex", op: "platformCredits", org: benefit.org }, signal, false);
 	signal.throwIfAborted();
 	const checkedAt = Date.now();
 	const grants = typeof text === "string" && parseGrants(text, benefit, checkedAt);

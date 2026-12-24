@@ -17,7 +17,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const FAILURE_RETRY_MS = CALENDAR_MIN_INTERVAL_MS;
 // AIHOT pauses rate-limited clients for an hour; without a Retry-After header we wait that long too.
 const RATE_LIMIT_RETRY_MS = 60 * 60_000;
-const USER_AGENT = "pi-codex-plan";
+const USER_AGENT = "pi-codex";
 
 export interface CalendarView {
 	/** Earliest announced reset that has not finished yet. */

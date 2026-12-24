@@ -1,4 +1,4 @@
-# pi-codex-plan
+# pi-codex
 
 [English](README.md) · [简体中文](README.zh.md)
 
@@ -28,7 +28,7 @@ official OpenAI schedule; the actual reset still depends on your own Codex quota
 ## Install
 
 ```bash
-pi install git:github.com/norepfy/pi-codex-plan
+pi install git:github.com/norepfy/pi-codex
 ```
 
 Requires a ChatGPT login through **`openai-codex`**: run `/login` and select **OpenAI Codex (legacy)**
@@ -48,15 +48,15 @@ endpoints used here. Keep the `openai-codex` login for quota queries and reset r
 | `/codex fast` | Toggle priority processing globally (off by default); the setting is restored on startup. The Codex label animates in color when enabled. Supported OpenAI/Codex Responses models may consume more credits or incur higher API charges. |
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
 
-**API credits (optional):** Automatic balance checks require [pi-browse](https://github.com/norepfy/pi-browse). Sign in to OpenAI Platform in Chrome, then select `/codex credits` → `Connect Chrome`. The balance stays hidden until connected.
+**API credits (optional):** Automatic balance checks require [pi-browse](https://github.com/norepfy/pi-browse) ≥ 0.2.6. Sign in to OpenAI Platform in Chrome, then select `/codex credits` → `Connect Chrome`. The balance stays hidden until connected.
 
 Once Chrome confirms the current grant is spent and the organization has no remaining balance, the bar hides it and automatic Chrome checks pause. Checks resume on a new period, not a Codex reset. After a top-up, run `/codex` or select `/codex credits` → `Check balance` to check immediately.
 
 The limits refresh every five minutes and after each turn (at most once a minute). All open pi sessions
-share one snapshot (`codex-plan-usage.json` in the pi agent directory, guarded by a lock file), so running
+share one snapshot (`codex-usage.json` in the pi agent directory, guarded by a lock file), so running
 many sessions sends no more requests than running one. `/codex` always queries the backend.
 
-The AIHOT calendar is shared the same way (`codex-plan-aihot.json`) and read at most once every 10 minutes, with
+The AIHOT calendar is shared the same way (`codex-aihot.json`) and read at most once every 10 minutes, with
 `If-None-Match` so unchanged answers cost a 304 — opening many sessions does not multiply calendar requests.
 A `429` pauses calendar polling for its `Retry-After` (an hour when the header is missing), and any other
 failure backs off for 10 minutes.

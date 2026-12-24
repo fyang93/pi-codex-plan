@@ -1,5 +1,5 @@
 /**
- * pi-codex-plan
+ * pi-codex
  *
  * Shows the ChatGPT/Codex quota of the account pi is logged into below the editor
  * (whatever model is selected), lists the banked rate-limit resets, lets you
@@ -20,13 +20,13 @@ import { gradientText } from "./gradient.ts";
 import { accountKey, agentDir, sharedRefresh } from "./shared.ts";
 
 const BACKEND = "https://chatgpt.com/backend-api";
-const WIDGET_KEY = "codex-plan";
+const WIDGET_KEY = "codex";
 const REFRESH_MS = 5 * 60_000;
 const AFTER_TURN_MIN_MS = 60_000;
 // The periodic poll only fetches when no session has refreshed within (almost) a full period.
 const TIMER_MIN_AGE_MS = REFRESH_MS - 5_000;
 const REQUEST_TIMEOUT_MS = 20_000;
-const USER_AGENT = "pi-codex-plan";
+const USER_AGENT = "pi-codex";
 const JWT_CLAIM_PATH = "https://api.openai.com/auth";
 
 interface CodexAuth {
@@ -189,9 +189,9 @@ export default function (pi: ExtensionAPI) {
 	let refreshing: Promise<void> | undefined;
 	let connecting: AbortController | undefined;
 	// Shared by every pi session, so many open sessions cost no more requests than one.
-	const shared = sharedRefresh<QuotaView>("codex-plan-usage");
+	const shared = sharedRefresh<QuotaView>("codex-usage");
 	// AIHOT's reset calendar is account-independent and polled at most every 10 minutes.
-	const resetCalendar = sharedRefresh<CalendarView>("codex-plan-aihot");
+	const resetCalendar = sharedRefresh<CalendarView>("codex-aihot");
 
 	const paint = (theme: ExtensionContext["ui"]["theme"], start = Date.now()): Paint => ({
 		fg: (color, text) => theme.fg(color, text),
@@ -371,7 +371,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		try {
-			fast = JSON.parse(await readFile(join(agentDir(), "codex-plan-settings.json"), "utf8"))?.fast === true;
+			fast = JSON.parse(await readFile(join(agentDir(), "codex-settings.json"), "utf8"))?.fast === true;
 		} catch {
 			fast = false;
 		}
@@ -422,7 +422,7 @@ export default function (pi: ExtensionAPI) {
 					);
 					if (closed || answer !== "Confirm") return;
 				}
-				const path = join(agentDir(), "codex-plan-settings.json");
+				const path = join(agentDir(), "codex-settings.json");
 				const temporary = `${path}.${randomUUID()}.tmp`;
 				try {
 					await mkdir(agentDir(), { recursive: true });

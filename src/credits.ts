@@ -91,7 +91,7 @@ export function parseGrants(text: string, benefit: ApiBenefit, now: number): Gra
 	return grants;
 }
 
-const file = () => join(agentDir(), "codex-plan-api-credits.json");
+const file = () => join(agentDir(), "codex-api-credits.json");
 export const creditKey = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org, benefit.expiresAt]));
 
 export async function readCredits(account: string, benefit: ApiBenefit): Promise<ApiCredits> {
