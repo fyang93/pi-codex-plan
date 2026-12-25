@@ -17,8 +17,10 @@ Codex │ 5h 2h30m ━━━━━━━━━━┃━━━━━━━ 12% �
 ## Install
 
 ```bash
-pi install git:github.com/norepfy/pi-codex
+pi install npm:pi-buff-codex
 ```
+
+Or from Git: `pi install git:github.com/norepfy/pi-codex`. Use one source (`pibuff` uses Git); before switching, run `pi remove <old-source>` in its original scope.
 
 Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenAI Codex (legacy)**. Without it, the status line stays hidden.
 

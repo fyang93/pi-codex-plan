@@ -1,6 +1,5 @@
 {
-	"name": "pi-codex",
-	"private": true,
+	"name": "pi-buff-codex",
 	"version": "0.2.7",
 	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
 	"type": "module",
@@ -22,11 +21,12 @@
 	"bugs": {
 		"url": "https://github.com/norepfy/pi-codex/issues"
 	},
-	"files": ["src", "README.zh.md", "assets"],
+	"files": ["src", "CHANGELOG.md", "README.zh.md", "assets"],
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*"
 	},
 	"pi": {
+		"image": "https://raw.githubusercontent.com/norepfy/pi-buff/cf74a90a539a19be178462eb4ffbb2b61cd3116f/assets/pi-codex.png",
 		"extensions": [
 			"./src/index.ts"
 		]
