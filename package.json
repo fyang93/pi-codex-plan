@@ -22,7 +22,7 @@
 	"bugs": {
 		"url": "https://github.com/norepfy/pi-codex/issues"
 	},
-	"files": ["src", "README.zh.md"],
+	"files": ["src", "README.zh.md", "assets"],
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*"
 	},
