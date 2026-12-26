@@ -27,7 +27,6 @@ export function serviceTier(speed: Speed, model: ExtensionContext["model"], id =
 async function readSpeed(file: string): Promise<Speed> {
 	try {
 		const settings = JSON.parse(await readFile(file, "utf8"));
-		if (settings?.speed === undefined && settings?.fast === true) return "Fast";
 		return speeds.find(speed => speed === settings?.speed) ?? "Standard";
 	} catch {
 		return "Standard";

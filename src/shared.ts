@@ -121,7 +121,7 @@ export function sharedRefresh<V>(name: string) {
 	};
 
 	// Never remove a shared directory recursively. Even a delayed unlink can only
-	// remove the observed marker (or a legacy file), not a successor's directory.
+	// remove the observed marker, not a successor's directory.
 	const release = async (owner: string) => {
 		const path = join(lockDir, owner);
 		for (let attempt = 0; attempt < 3; attempt++) {
@@ -137,23 +137,14 @@ export function sharedRefresh<V>(name: string) {
 	};
 
 	const reclaim = async () => {
-		let owner: string | undefined;
-		let time: string, pid: string;
-		try {
-			const entries = await fs.readdir(lockDir);
-			if (!entries.length) return fs.rmdir(lockDir);
-			if (entries.length !== 1 || !/^\d+-\d+-[0-9a-f-]{36}$/.test(entries[0])) return;
-			owner = entries[0];
-			[time, pid] = owner.split("-");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") return;
-			// Older versions wrote a timestamp or timestamp:pid:uuid.
-			[time, pid] = (await fs.readFile(lockDir, "utf8")).split(":");
-		}
-		const age = Date.now() - (Number(time) || (await fs.stat(lockDir)).mtimeMs);
+		const entries = await fs.readdir(lockDir);
+		if (!entries.length) return fs.rmdir(lockDir);
+		const [owner] = entries;
+		if (entries.length !== 1 || !/^\d+-\d+-[0-9a-f-]{36}$/.test(owner)) return;
+		const [time, pid] = owner.split("-");
+		const age = Date.now() - Number(time);
 		if (age < LOCK_STALE_MS || (age < 2 * LOCK_STALE_MS && liveOwner(Number(pid)))) return;
-		if (owner) await release(owner);
-		else await fs.unlink(lockDir); // unlink cannot remove a new-style lock directory.
+		await release(owner);
 	};
 
 	const lock = async (): Promise<string | undefined | null> => {
@@ -175,8 +166,9 @@ export function sharedRefresh<V>(name: string) {
 			await reclaim().catch(() => {});
 			try {
 				await fs.rename(tmp, lockDir);
-			} catch {
+			} catch (error) {
 				await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+				if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return null;
 				return;
 			}
 		}

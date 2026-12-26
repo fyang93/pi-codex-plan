@@ -65,6 +65,8 @@ pi install npm:pi-buff-codex
 
 AIHOT 日历通过 `codex/aihot.json` 共享，最多每 10 分钟请求一次并携带 `If-None-Match`（未变化返回 `304`）。收到 `429` 按 `Retry-After` 暂停（无该头则 1 小时），其他失败退避 10 分钟。
 
+若刷新停止，请检查 Pi 配置目录下的 `codex/usage.lock` 和 `codex/aihot.lock`。锁应为目录。若发现同名普通文件，请先关闭共享此配置目录的所有 Pi 会话，将该文件移至备份位置，再重启。不要改动锁目录。
+
 ### 接口
 
 从 `~/.pi/agent/auth.json`（或 `$PI_CODING_AGENT_DIR/auth.json`）中的 **`openai-codex` 条目**读取 OAuth token，请求 `chatgpt.com`，并匿名读取 AIHOT 公开日历：

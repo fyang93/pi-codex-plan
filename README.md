@@ -65,6 +65,8 @@ Automatic checks run every 5 minutes and after each turn (at most once a minute)
 
 The AIHOT calendar is shared via `codex/aihot.json` and fetched at most once every 10 minutes with `If-None-Match` (`304` when unchanged). A `429` pauses polling for `Retry-After` (1 hour if missing); other errors back off for 10 minutes.
 
+If refreshes stop, check `codex/usage.lock` and `codex/aihot.lock` in your Pi directory. Only directories are valid locks. If either is a regular file, close all Pi sessions sharing that directory and move the file to a backup before restarting. Leave lock directories alone.
+
 ### Endpoints
 
 Reads the OAuth token from the **`openai-codex` entry** in `~/.pi/agent/auth.json` (or `$PI_CODING_AGENT_DIR/auth.json`), talks to `chatgpt.com`, and polls AIHOT anonymously:

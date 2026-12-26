@@ -10,7 +10,7 @@ export interface ApiBenefit {
 
 interface Grant {
 	cents: number;
-	issuedCents?: number; // Absent in older imports.
+	issuedCents: number;
 	expiresAt: number | null;
 }
 
@@ -25,7 +25,7 @@ export function verifiedSpent(credits: ApiCredits): boolean {
 	const grants = credits.snapshot?.grants;
 	return credits.verified === true && !credits.stale && Array.isArray(grants)
 		&& grants.every(g => g?.cents === 0)
-		&& grants.some(g => g.expiresAt === credits.expiresAt && (g.issuedCents ?? 0) > 0
+		&& grants.some(g => g.expiresAt === credits.expiresAt && g.issuedCents > 0
 			&& (credits.periodCents === undefined || g.issuedCents === credits.periodCents));
 }
 
@@ -102,16 +102,11 @@ export async function readCredits(account: string, benefit: ApiBenefit): Promise
 export function decodeCredits(account: string, benefit: ApiBenefit, json: string): ApiCredits {
 	try {
 		const saved = JSON.parse(json);
-		if (saved.key === creditKey(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
+		if (saved.manual === true && saved.key === creditKey(account, benefit) && Number.isFinite(saved.checkedAt) && saved.checkedAt <= Date.now()
 			&& Array.isArray(saved.grants) && saved.grants.every((g: Grant) => Number.isSafeInteger(g.cents)
 				&& g.cents >= 0 && (g.expiresAt === null || Number.isFinite(g.expiresAt))
-				&& (g.issuedCents === undefined ? g.cents > 0 : Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents))) {
-			// A legacy import has a known denominator only for a single matching subscription grant.
-			const [grant] = saved.grants;
-			if (saved.grants.length === 1 && grant.issuedCents === undefined && grant.expiresAt === benefit.expiresAt
-				&& benefit.periodCents && grant.cents <= benefit.periodCents) grant.issuedCents = benefit.periodCents;
-			// Older snapshots may have been collected by the retired browser reader.
-			const stale = saved.manual !== true || Date.now() - saved.checkedAt > 5 * 60_000;
+				&& Number.isSafeInteger(g.issuedCents) && g.issuedCents > 0 && g.cents <= g.issuedCents)) {
+			const stale = Date.now() - saved.checkedAt > 5 * 60_000;
 			return { ...benefit, stale, snapshot: { grants: saved.grants, checkedAt: saved.checkedAt } };
 		}
 	} catch { /* No matching import. */ }

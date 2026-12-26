@@ -211,14 +211,13 @@ export function formatResetWindow(from: number, through: number): string {
 const usd = (cents: number) => "$" + (cents / 100).toFixed(2);
 const shortUsd = (cents: number) => usd(cents).replace(/\.00$/, "");
 
-/** Sum the same unexpired grants on both sides of the ratio. Old imports may lack issued amounts. */
+/** Sum the same unexpired grants on both sides of the ratio. */
 function creditTotals(credits: ApiCredits, now: number) {
 	const { snapshot, expiresAt } = credits;
 	if (!snapshot) return { total: 0, issued: 0, next: expiresAt, expiring: 0 };
 	const active = snapshot.grants.filter(g => g.expiresAt === null || g.expiresAt > now);
 	const total = active.reduce((sum, g) => sum + g.cents, 0);
-	const issued = active.every(g => g.issuedCents !== undefined)
-		? active.reduce((sum, g) => sum + g.issuedCents!, 0) : 0;
+	const issued = active.reduce((sum, g) => sum + g.issuedCents, 0);
 	// With nothing left at risk, count down the benefit period, not an unrelated spent grant.
 	const next = total ? Math.min(...active.filter(g => g.cents > 0).map(g => g.expiresAt ?? Infinity)) : expiresAt;
 	const expiring = active.reduce((sum, g) => sum + (g.expiresAt === next ? g.cents : 0), 0);
