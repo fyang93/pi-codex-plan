@@ -12,15 +12,15 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { browserWarning, connectCredits, creditConnection, disconnectCredits, refreshCredits } from "./chrome.ts";
+import { browserWarning, connectCredits, creditConnection, creditIdentity, disconnectCredits, refreshCredits } from "./chrome.ts";
 import { linkedBenefit, parseGrants, saveCredits, verifiedSpent } from "./credits.ts";
 import { apiSegment, formatDuration, type Paint, type QuotaView, renderQuota, type UsageResponse, wantsGradient } from "./quota.ts";
 import { CALENDAR_MIN_INTERVAL_MS, type CalendarView, fetchCodexCalendar } from "./aihot.ts";
 import { gradientText } from "./gradient.ts";
-import { accountKey, agentDir, codexDir, sharedRefresh, writePrivate } from "./shared.ts";
+import { accountKey, agentDir, codexDir, sharedRefresh, watchFiles } from "./shared.ts";
+import { serviceTier, speeds, speedSettings, type Speed } from "./speed.ts";
 
 const BACKEND = "https://chatgpt.com/backend-api";
-const settingsFile = () => join(codexDir(), "settings.json");
 const WIDGET_KEY = "codex";
 const REFRESH_MS = 5 * 60_000;
 const AFTER_TURN_MIN_MS = 60_000;
@@ -81,14 +81,6 @@ interface ConsumeResponse {
 
 function authPath(): string {
 	return join(agentDir(), "auth.json");
-}
-
-async function loggedIn(): Promise<boolean> {
-	try {
-		return Boolean(JSON.parse(await readFile(authPath(), "utf8"))?.["openai-codex"]?.access);
-	} catch {
-		return false;
-	}
 }
 
 async function readAuth(): Promise<CodexAuth> {
@@ -175,19 +167,24 @@ export default function (pi: ExtensionAPI) {
 	const browseEntry = () => pi.getAllTools?.().find(tool => tool.name === "browse")?.sourceInfo?.path;
 	// Each replacement gets a fresh extension instance; pending requests can outlive this one.
 	let closed = false;
-	let fast = false;
+	const settings = speedSettings();
+	let speed: Speed = "Standard";
 	pi.on("before_provider_request", ({ payload }, { model }) => {
-		if (!fast || !model || !payload || typeof payload !== "object" || Array.isArray(payload)) return;
-		if ((model.provider === "openai" && model.api === "openai-responses") ||
-			(model.provider === "openai-codex" && model.api === "openai-codex-responses")) {
-			return { ...payload, service_tier: "priority" };
-		}
+		if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+		const id = "model" in payload && typeof payload.model === "string" ? payload.model : model?.id;
+		const tier = serviceTier(speed, model, id);
+		if (tier) return { ...payload, service_tier: tier };
 	});
 
 	let view: QuotaView = {};
 	let refreshTimer: ReturnType<typeof setInterval> | undefined;
 	let hasLogin = false;
 	let refreshing: Promise<void> | undefined;
+	let manualRefresh = false;
+	// The registry can renew a token before the on-disk credential changes.
+	let source: { login: string; key: string; revision?: string } | undefined;
+	let generation = 0;
+	let unwatch: (() => void) | undefined;
 	let connecting: AbortController | undefined;
 	// Shared by every pi session, so many open sessions cost no more requests than one.
 	const shared = sharedRefresh<QuotaView>("usage");
@@ -210,7 +207,8 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setWidget(WIDGET_KEY, (tui) => {
 			const start = Date.now();
 			const style = paint(ctx.ui.theme, start);
-			if (fast) style.codexTitle = () => gradientText("Codex", Date.now() - start);
+			const accelerated = serviceTier(speed, ctx.model);
+			if (accelerated) style.gradientTitle = accelerated === "ultrafast" ? "Codex✦" : "Codex";
 			// Any gradient on the line (fast title, announced reset, or a reset expiring within a day) ticks the bands.
 			const redraw = () => {
 				try {
@@ -219,7 +217,7 @@ export default function (pi: ExtensionAPI) {
 					dispose();
 				}
 			};
-			const timer = fast || wantsGradient(view, start) ? setInterval(redraw, 50) : undefined;
+			const timer = accelerated || wantsGradient(view, start) ? setInterval(redraw, 50) : undefined;
 			timer?.unref?.();
 			// Keep idle countdowns current without fetching usage or duplicating the animation loop.
 			let tick: ReturnType<typeof setTimeout> | undefined;
@@ -279,11 +277,13 @@ export default function (pi: ExtensionAPI) {
 			resetCalendar.refresh("codex-resets", CALENDAR_MIN_INTERVAL_MS, fetchCodexCalendar),
 		]);
 		const unauthorized = [usage, credits].some(r => r.status === "rejected" && r.reason instanceof HttpError && r.reason.status === 401);
+		let renewedFrom: string | undefined;
 		if (unauthorized && !deadline.aborted) {
 			// Pi's credential refresh does not accept an AbortSignal.
 			const latest = await Promise.race([recheckAuth(), once(deadline, "abort").then(() => undefined)])
 				.catch(() => undefined);
 			if (latest && latest.access !== auth.access) {
+				if (auth.accountId && auth.accountId === latest.accountId) renewedFrom = quotaKey(auth);
 				auth = latest;
 				previous = {};
 				[usage, credits] = await Promise.allSettled(requests());
@@ -298,7 +298,7 @@ export default function (pi: ExtensionAPI) {
 				AbortSignal.any([deadline, AbortSignal.timeout(16_000)]), checkBalance ? undefined : previous.apiCredits, browseEntry());
 		}
 		const available = credits.status === "fulfilled" ? credits.value : undefined;
-		return { key: quotaKey(auth), view: {
+		return { key: quotaKey(auth), renewedFrom, view: {
 			apiCredits,
 			usage: usage.status === "fulfilled" ? usage.value : previous.usage,
 			resets: available?.length,
@@ -308,50 +308,100 @@ export default function (pi: ExtensionAPI) {
 		} };
 	};
 
+	const hide = (ctx: ExtensionContext) => {
+		hasLogin = false;
+		source = undefined;
+		view = {};
+		shared.forget();
+		render(ctx, false);
+	};
+
+	const withoutDisconnectedBalance = (data: QuotaView, connected: string) => {
+		const account = data.usage?.account_id;
+		if (data.apiCredits?.verified && (!account || creditIdentity(account, data.apiCredits) !== connected)) {
+			return { ...data, apiCredits: undefined };
+		}
+		return data;
+	};
+
+	// Passive readers never resolve OAuth, acquire a lock, write files, or refresh Chrome.
+	// A local refresh or a newer event supersedes any in-flight reads.
+	const followSnapshot = async (ctx: ExtensionContext) => {
+		const ticket = ++generation;
+		const [auth, connected] = await Promise.all([readAuth().catch(() => undefined), creditConnection()]);
+		if (closed || ticket !== generation) return;
+		if (!auth) return hide(ctx);
+		const storedKey = quotaKey(auth);
+		if (refreshing) {
+			// Revocation must not wait for a slow backend. Defer only the new reading.
+			if (source && storedKey !== source.login) hide(ctx);
+			const visible = withoutDisconnectedBalance(view, connected);
+			if (visible !== view) {
+				view = visible;
+				render(ctx, hasLogin);
+			}
+			await refreshing.catch(() => {});
+			if (!closed && ticket === generation) await followSnapshot(ctx);
+			return;
+		}
+		const key = storedKey === source?.login ? source.key : storedKey;
+		const snapshot = await shared.read(key);
+		if (closed || ticket !== generation) return;
+		const account = snapshot?.view.usage?.account_id;
+		if (account && auth.accountId && account !== auth.accountId) return hide(ctx);
+		if (!snapshot && source?.login !== storedKey) return hide(ctx);
+		const changed = snapshot && (!snapshot.revision || source?.revision !== snapshot.revision);
+		const next = withoutDisconnectedBalance(changed ? snapshot.view : view, connected);
+		if (next === view) return;
+		if (changed) {
+			source = { login: storedKey, key, revision: snapshot.revision };
+			hasLogin = true;
+		}
+		view = next;
+		render(ctx, hasLogin);
+	};
+
 	/**
 	 * Show usage and banked resets; follows the login, never the selected model. Only queries the
 	 * backend if no pi session has done so within `minAge`; otherwise the shared snapshot is shown.
 	 */
 	const refresh = async (
 		ctx: ExtensionContext,
-		trigger: "turn" | "timer" | "manual" | "reset" = "turn",
+		trigger: "turn" | "timer" | "manual" | "mutation" | "reset" = "turn",
 		getAuth = () => resolveAuth(ctx.modelRegistry),
 	) => {
 		const minAge = trigger === "timer" ? TIMER_MIN_AGE_MS : trigger === "turn" ? AFTER_TURN_MIN_MS : 0;
-		// Explicit requests and redemptions must fetch fresh quota, but only the former force Chrome.
-		if (!minAge) await refreshing?.catch(() => {});
+		// Mutations must not reuse a refresh that began before the change.
+		while (refreshing) {
+			if (minAge || (trigger === "manual" && manualRefresh)) return refreshing;
+			await refreshing.catch(() => {});
+		}
 		if (closed) return;
-		refreshing ??= (async () => {
+		++generation;
+		manualRefresh = trigger === "manual";
+		refreshing = (async () => {
 			try {
-				hasLogin = await loggedIn();
+				const stored = await readAuth().catch(() => undefined);
 				if (closed) return;
-				if (!hasLogin) {
-					view = {};
-					shared.forget();
-					render(ctx, false);
-					return;
-				}
-				let auth: CodexAuth;
-				try {
-					auth = await getAuth();
-					if (closed) return;
-				} catch {
-					hasLogin = false;
-					view = {};
-					shared.forget();
-					render(ctx, false);
-					return;
-				}
+				if (!stored) return hide(ctx);
+				const auth = await getAuth().catch(() => undefined);
+				if (closed) return;
+				if (!auth) return hide(ctx);
 				// Include the access token so a login refresh or re-login starts from a clean snapshot
 				// instead of reusing a cached "login expired" error for the same account.
 				const result = await shared.refresh(quotaKey(auth), minAge,
-					previous => fetchView(auth, trigger === "manual", previous, getAuth));
+					previous => fetchView(auth, trigger === "manual" || trigger === "mutation", previous, getAuth),
+					trigger === "manual");
+				const [current, connected] = await Promise.all([readAuth().catch(() => undefined), creditConnection()]);
 				if (closed) return;
+				const reported = result.view?.usage?.account_id;
+				if (!current || (quotaKey(current) !== quotaKey(stored) && quotaKey(current) !== result.key)
+					|| (reported && auth.accountId && reported !== auth.accountId)) return hide(ctx);
+				hasLogin = true;
+				source = { login: quotaKey(current), key: result.key ?? quotaKey(auth), revision: result.revision };
 				// A timed-out lock wait may return a cached view, not a manual reading.
-				view = !minAge && !result.fetched ? { error: "unavailable" } : result.view ?? {};
-				if (view.apiCredits?.verified && !(await creditConnection())) {
-					view = { ...view, apiCredits: undefined };
-				}
+				view = !minAge && !result.fetched && !result.joined ? { error: "unavailable" }
+					: withoutDisconnectedBalance(result.view ?? {}, connected);
 				render(ctx, true);
 			} finally {
 				refreshing = undefined;
@@ -371,16 +421,34 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		try {
-			fast = JSON.parse(await readFile(settingsFile(), "utf8"))?.fast === true;
-		} catch {
-			fast = false;
-		}
+		await settings.start(next => {
+			if (closed || speed === next) return;
+			speed = next;
+			if (ctx.hasUI && hasLogin) render(ctx, true);
+		});
+		if (closed) return settings.close();
+		unwatch?.();
+		const follow = () => background(followSnapshot(ctx));
+		const stopFiles = watchFiles(codexDir(), {
+			"settings.json": () => background(settings.reload()),
+			...(ctx.hasUI ? { "usage.json": follow, "credits-connection": follow } : {}),
+		});
+		const stopAuth = ctx.hasUI ? watchFiles(agentDir(), { "auth.json": follow }) : undefined;
+		unwatch = () => { stopFiles(); stopAuth?.(); };
+		await settings.reload();
 		if (closed || !ctx.hasUI) return;
 		background(refresh(ctx));
 		stopTimers();
 		refreshTimer = setInterval(() => background(refresh(ctx, "timer")), REFRESH_MS);
 		refreshTimer.unref?.();
+	});
+
+	pi.on("model_select", ({ model }, ctx) => {
+		if (closed || !ctx.hasUI || speed === "Standard") return;
+		render(ctx, hasLogin);
+		if (!serviceTier(speed, model)) {
+			ctx.ui.notify(`${speed} unavailable for ${model.id}. Using Standard; saved speed unchanged.`, "info");
+		}
 	});
 
 	pi.on("agent_end", async (_event, ctx) => {
@@ -389,17 +457,19 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		closed = true;
+		unwatch?.();
+		settings.close();
 		connecting?.abort();
 		stopTimers();
 		ctx.ui.setWidget(WIDGET_KEY, undefined);
 	});
 
 	pi.registerCommand("codex", {
-		description: "Codex plan: refresh limits, import API credits, redeem a reset, or toggle fast mode",
+		description: "Codex plan: refresh limits, import API credits, redeem a reset, or choose a speed",
 		getArgumentCompletions: (prefix: string) => {
 			const items = [
 				{ value: "credits", label: "credits", description: "Manage API credits" },
-				{ value: "fast", label: "fast", description: "Toggle priority processing (may cost more)" },
+				{ value: "fast", label: "fast", description: "Choose Standard, Fast or Ultrafast" },
 				{ value: "reset", label: "reset", description: "List banked resets and redeem one" },
 			].filter((item) => item.value.startsWith(prefix));
 			return items.length > 0 ? items : null;
@@ -411,27 +481,36 @@ export default function (pi: ExtensionAPI) {
 			const command = args.trim().toLowerCase();
 
 			if (command === "fast") {
-				const next = !fast;
-				if (next) {
-					if (!ctx.hasUI) {
-						notify("Enabling Codex fast mode needs an interactive session.", "error");
-						return;
-					}
+				if (!ctx.hasUI) {
+					notify("Choosing a Codex speed needs an interactive session.", "error");
+					return;
+				}
+				const model = ctx.model;
+				const options = speeds.map(s => s === "Standard" || serviceTier(s, model) ? s : `${s} (unavailable)`);
+				const active = serviceTier(speed, model) ? speed : "Standard";
+				const status = active === speed ? active : `${active} (saved: ${speed})`;
+				const choice = await ctx.ui.select(`Codex speed · ${model?.id ?? "no model"} · current: ${status}`, options);
+				if (closed || !choice) return;
+				const next = speeds.find(s => s === choice);
+				if (!next) {
+					notify("This speed is unavailable for the selected model. No changes made.", "info");
+					return;
+				}
+				if (next === speed) return;
+				if (next !== "Standard") {
 					const answer = await ctx.ui.select(
-						"Enable fast mode globally? It may cost more on supported OpenAI and Codex models, including in future sessions.",
+						`Enable ${next} in all open and future sessions? It may cost more and requires plan access. Unsupported models use Standard.`,
 						["Cancel", "Confirm"],
 					);
 					if (closed || answer !== "Confirm") return;
 				}
 				try {
-					await writePrivate(settingsFile(), JSON.stringify({ fast: next }) + "\n");
+					await settings.save(next);
 				} catch (error) {
-					notify(`Could not save Codex fast mode: ${error instanceof Error ? error.message : String(error)}`, "error");
+					notify(`Could not save Codex speed: ${error instanceof Error ? error.message : String(error)}`, "error");
 					return;
 				}
-				fast = next;
-				if (!closed && ctx.hasUI) render(ctx, hasLogin);
-				notify(fast ? "Codex fast mode on (priority processing may cost more)." : "Codex fast mode off.", "info");
+				notify(`Codex speed: ${speed}.`, "info");
 				return;
 			}
 
@@ -458,8 +537,8 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
-			const refreshLimits = async (signal?: AbortSignal) => {
-				await refresh(ctx, "manual");
+			const refreshLimits = async (signal?: AbortSignal, afterChange = false) => {
+				await refresh(ctx, afterChange ? "mutation" : "manual");
 				if (closed || signal?.aborted) return false;
 				if (!hasLogin) {
 					notify("pi is not logged in to a ChatGPT (Codex) account. Run /login and pick ChatGPT.", "error");
@@ -490,7 +569,7 @@ export default function (pi: ExtensionAPI) {
 					if (login) {
 						await connectCredits(account, benefit, AbortSignal.any([signal, AbortSignal.timeout(16_000)]), browseEntry());
 						signal.throwIfAborted();
-						if (!await refreshLimits(signal)) return;
+						if (!await refreshLimits(signal, true)) return;
 					}
 					const current = view.apiCredits;
 					if (current?.verified && current.snapshot) {
@@ -506,7 +585,7 @@ export default function (pi: ExtensionAPI) {
 				connecting?.abort();
 				try {
 					await disconnectCredits();
-					await refresh(ctx, "manual");
+					await refresh(ctx, "mutation");
 					notify("Platform balance disconnected.", "info");
 				} catch (error) {
 					notify(error instanceof Error ? error.message : "Disconnect failed.", "warning");
@@ -553,7 +632,7 @@ export default function (pi: ExtensionAPI) {
 						notify("Could not save the API credit snapshot.", "error");
 						return;
 					}
-					if (!await refreshLimits()) return;
+					if (!await refreshLimits(undefined, true)) return;
 				}
 				report();
 				return;
@@ -668,7 +747,7 @@ export default function (pi: ExtensionAPI) {
 				return latest;
 			});
 			const reported = view.usage?.account_id;
-			if (!sameAccount || (reported && reported !== account) || !await stillLoggedIn()) {
+			if (!hasLogin || !sameAccount || (reported && reported !== account) || !await stillLoggedIn()) {
 				notify(`Account changed or unavailable. Could not verify the original account #${label}. The reset may have been used. Run /codex there before redeeming another.`, "warning");
 				return;
 			}

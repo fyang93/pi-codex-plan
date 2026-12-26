@@ -32,12 +32,12 @@ Requires a ChatGPT login via **`openai-codex`**: run `/login` and choose **OpenA
 |---|---|
 | `/codex` | Force-refresh limits, API benefit expiry, and linked balance (when enabled) |
 | `/codex credits` | View balance, manage Chrome connection, cancel a check, or import a table |
-| `/codex fast` | Toggle priority processing globally (off by default; restored on startup) |
+| `/codex fast` | Choose Standard (default), Fast or Ultrafast. Your choice persists and updates open sessions sharing the same Pi settings. |
 | `/codex reset` | List banked resets (soonest to expire first) and redeem one |
 
-**Before redeeming or enabling fast mode:**
+**Before redeeming or changing speed:**
 - **Redeeming** asks for confirmation with **Cancel as the default** because it spends the reset permanently. It restores quota immediately without delaying the original weekly reset time (`Week` countdown reflects this). `nothing_to_reset` means your quota is not limited and nothing was spent. Banked resets expire 30 days after grant.
-- **Fast mode** animates the `Codex` label. On supported OpenAI/Codex Responses models it may consume more credits or incur higher API charges.
+- **Fast and Ultrafast** may consume more credits or increase API charges. Access depends on your plan or workspace. Changes apply to subsequent requests, not those already in progress. The animated label reads `Codex` for Fast and `Codex✦` for Ultrafast. On unsupported or unknown models it uses Standard without changing your preference. Switching back restores your saved speed.
 
 ## API credits (optional)
 
@@ -59,7 +59,9 @@ Settings, imported credits, and snapshots live in `codex/` under the Pi agent di
 
 ### Multi-session polling
 
-Limits refresh every 5 minutes and after each turn (at most once a minute), shared across all open pi sessions via `codex/usage.json` with a lock file. `/codex` always queries the backend directly.
+Automatic checks run every 5 minutes and after each turn (at most once a minute). Sessions sharing a Pi directory and login use one locked snapshot in `codex/usage.json`. When it changes, even idle sessions update limits, resets, verified balance and announcements without calling the API or opening Chrome. Disconnecting Chrome hides the balance across sessions.
+
+`/codex` forces a fresh check. Overlapping manual checks share the same result. Redeeming a reset always gets a separate follow-up check.
 
 The AIHOT calendar is shared via `codex/aihot.json` and fetched at most once every 10 minutes with `If-None-Match` (`304` when unchanged). A `429` pauses polling for `Retry-After` (1 hour if missing); other errors back off for 10 minutes.
 

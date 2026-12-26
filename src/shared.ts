@@ -4,6 +4,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { watch, watchFile, unwatchFile } from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,6 +19,35 @@ const LOCK_POLLS = 100;
 export const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 
 export const codexDir = () => join(agentDir(), "codex");
+
+/** Watch the directory, not the inode: writes replace files atomically. */
+export function watchFiles(dir: string, handlers: Record<string, () => void>) {
+	let stop: (() => void) | undefined;
+	const fallback = () => {
+		const entries = Object.entries(handlers);
+		for (const [file, fn] of entries) watchFile(join(dir, file), { persistent: false, interval: 1000 }, fn);
+		stop = () => {
+			for (const [file, fn] of entries) unwatchFile(join(dir, file), fn);
+		};
+	};
+	try {
+		const watcher = watch(dir, { persistent: false }, (_, name) => {
+			if (!name) for (const fn of new Set(Object.values(handlers))) fn();
+			else if (Object.hasOwn(handlers, name)) handlers[name]();
+		});
+		stop = () => watcher.close();
+		watcher.once("error", () => {
+			watcher.close();
+			if (stop) fallback();
+		});
+	} catch {
+		fallback();
+	}
+	return () => {
+		stop?.();
+		stop = undefined;
+	};
+}
 
 export async function writePrivate(path: string, contents: string) {
 	await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -36,6 +66,10 @@ export const accountKey = (secret: string) => createHash("sha256").update(secret
 
 export interface Snapshot<V> {
 	key: string;
+	revision?: string;
+	manual?: boolean;
+	/** Previous credential fingerprint, only for a verified same-account renewal. */
+	renewedFrom?: string;
 	/** When the last attempt started, successful or not. */
 	fetchedAt: number;
 	/** Backend-imposed cooldown; no request before this time. */
@@ -43,7 +77,7 @@ export interface Snapshot<V> {
 	view: V;
 }
 
-export interface Fetched<V> { view: V; retryAt?: number; key?: string }
+export interface Fetched<V> { view: V; retryAt?: number; key?: string; renewedFrom?: string }
 
 function liveOwner(pid: number): boolean {
 	if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -60,13 +94,14 @@ export function sharedRefresh<V>(name: string) {
 	const file = () => join(dir, `${name}.json`);
 	const lockDir = join(dir, `${name}.lock`);
 	const newOwner = () => `${Date.now()}-${process.pid}-${randomUUID()}`;
-	// Kept in memory as well, so throttling still works if the directory is not writable.
+	// Retain the last matching reading across transient disk failures.
 	let state: Snapshot<V> | undefined;
 
-	const read = async (key: string): Promise<Snapshot<V> | undefined> => {
+	const read = async (key: string, includeRenewal = false): Promise<Snapshot<V> | undefined> => {
 		try {
 			const snapshot = JSON.parse(await fs.readFile(file(), "utf8"));
-			return snapshot?.key === key && typeof snapshot.fetchedAt === "number"
+			return (snapshot?.key === key || (includeRenewal && snapshot?.renewedFrom === key))
+				&& typeof snapshot.key === "string" && typeof snapshot.fetchedAt === "number"
 				&& typeof snapshot.retryAt === "number" && snapshot.view && typeof snapshot.view === "object"
 				? snapshot : undefined;
 		} catch {
@@ -121,7 +156,7 @@ export function sharedRefresh<V>(name: string) {
 		else await fs.unlink(lockDir); // unlink cannot remove a new-style lock directory.
 	};
 
-	const lock = async (): Promise<string | undefined> => {
+	const lock = async (): Promise<string | undefined | null> => {
 		// Publish a nonempty directory atomically. A competing rename can
 		// replace an empty directory but never another owner's marker.
 		const owner = newOwner();
@@ -130,9 +165,9 @@ export function sharedRefresh<V>(name: string) {
 			await fs.mkdir(tmp, { recursive: true, mode: 0o700 });
 			await fs.writeFile(join(tmp, owner), "");
 		} catch {
-			// Without a writable agent directory, fall back to per-session throttling.
+			// Without coordination, never send one request per session.
 			await fs.rmdir(tmp).catch(() => {});
-			return owner;
+			return null;
 		}
 		try {
 			await fs.rename(tmp, lockDir);
@@ -149,27 +184,40 @@ export function sharedRefresh<V>(name: string) {
 	};
 
 	return {
+		read,
 		/**
 		 * Returns the newest view for this account. Fetches only if no session has tried within
 		 * `minAge` and no cooldown is active; otherwise the shared snapshot is reused.
 		 */
-		async refresh(key: string, minAge: number, fetcher: (previous?: V) => Promise<Fetched<V>>): Promise<{ view?: V; fetched: boolean }> {
+		async refresh(key: string, minAge: number, fetcher: (previous?: V) => Promise<Fetched<V>>, joinManual = false) {
+			// An overlapping manual refresh can satisfy this request, but a snapshot
+			// already present at entry cannot. Never join a post-mutation check.
+			let initial: string | undefined;
+			let joined = false;
+			const outcome = (fetched: boolean) => ({ key: state?.key, view: state?.view, revision: state?.revision, fetched, joined });
 			if (state?.key !== key) state = undefined;
 			const fresh = async () => {
-				const shared = await read(key);
-				if (shared && shared.fetchedAt >= (state?.fetchedAt ?? 0)) state = shared;
+				const shared = await read(key, true);
+				initial ??= shared?.revision ?? "";
+				// Only a publication made while waiting can bridge a token renewal.
+				const newer = !!shared?.revision && shared.revision !== initial;
+				if (shared && (shared.key === key || newer) && shared.fetchedAt >= (state?.fetchedAt ?? 0)) {
+					state = shared;
+					joined = joinManual && newer && !!shared.manual;
+					if (joined) return true;
+				}
 				return Boolean(state) && (Date.now() < state!.retryAt || Date.now() - state!.fetchedAt < minAge);
 			};
 			// While another session is fetching, wait for its snapshot instead of sending a second request.
-			let owner: string | undefined;
+			let owner: string | null | undefined;
 			for (let i = 0; i < LOCK_POLLS && !(await fresh()); i++) {
 				owner = await lock();
-				if (owner) break;
+				if (owner !== undefined) break;
 				await sleep(LOCK_POLL_MS);
 			}
-			if (!owner) return { view: state?.view, fetched: false };
+			if (!owner) return outcome(false);
 			try {
-				if (await fresh()) return { view: state?.view, fetched: false };
+				if (await fresh()) return outcome(false);
 				const fetchedAt = Date.now();
 				// Rotate the marker to renew the lease. A delayed reaper of the old
 				// marker cannot invalidate a renewal, and PID reuse cannot pin a lock.
@@ -188,9 +236,10 @@ export function sharedRefresh<V>(name: string) {
 					timers.clearInterval(timer);
 					await renewal;
 				}
-				state = { key: result.key ?? key, fetchedAt, retryAt: result.retryAt ?? 0, view: result.view };
+				state = { key: result.key ?? key, fetchedAt, retryAt: result.retryAt ?? 0, view: result.view,
+					revision: randomUUID(), manual: joinManual, renewedFrom: result.renewedFrom };
 				await write(state, owner);
-				return { view: state.view, fetched: true };
+				return outcome(true);
 			} finally {
 				await release(owner);
 			}

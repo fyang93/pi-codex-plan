@@ -5,7 +5,7 @@ import { type ApiBenefit, type ApiCredits, parseGrants, readCredits, verifiedSpe
 import { accountKey, agentDir, codexDir, writePrivate } from "./shared.ts";
 
 const marker = () => join(codexDir(), "credits-connection");
-const identity = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org]));
+export const creditIdentity = (account: string, benefit: ApiBenefit) => accountKey(JSON.stringify([account, benefit.org]));
 
 export async function creditConnection() {
 	const value = await readFile(marker(), "utf8").catch(() => "");
@@ -48,7 +48,7 @@ async function observe(benefit: ApiBenefit, signal: AbortSignal, browseEntry?: s
 let initial: { id: string; period: number; snapshot: NonNullable<ApiCredits["snapshot"]> } | undefined;
 
 export async function connectCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, browseEntry?: string) {
-	const id = identity(account, benefit);
+	const id = creditIdentity(account, benefit);
 	const snapshot = await observe(benefit, signal, browseEntry);
 	await writePrivate(marker(), "browse:" + id);
 	initial = { id, period: benefit.expiresAt, snapshot };
@@ -61,7 +61,7 @@ export async function disconnectCredits() {
 
 export async function refreshCredits(account: string, benefit: ApiBenefit, signal: AbortSignal, previous?: ApiCredits, browseEntry?: string): Promise<ApiCredits> {
 	const id = await creditConnection();
-	if (!id || id !== identity(account, benefit) || benefit.expiresAt <= Date.now()) return readCredits(account, benefit);
+	if (!id || id !== creditIdentity(account, benefit) || benefit.expiresAt <= Date.now()) return readCredits(account, benefit);
 	// Only automatic checks pass a previous reading from the same account's shared snapshot.
 	if (previous?.org === benefit.org && previous.expiresAt === benefit.expiresAt
 		&& previous.periodCents === benefit.periodCents && verifiedSpent(previous)) return previous;

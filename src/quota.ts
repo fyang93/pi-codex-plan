@@ -48,7 +48,7 @@ export type Color = "text" | "muted" | "dim" | "warning" | "error" | "accent";
 export interface Paint {
 	fg(color: Color, text: string): string;
 	bold(text: string): string;
-	codexTitle?(): string;
+	gradientTitle?: string;
 	/** Optional moving-logo gradient for the announced reset; falls back to the accent color. */
 	gradient?(text: string): string;
 }
@@ -267,9 +267,15 @@ function isExhausted(credits: ApiCredits, now: number): boolean {
 		&& creditTotals(credits, now).total === 0);
 }
 
-function segmentsFor(view: QuotaView, detail: Detail, now: number): Segment[] {
+function segmentsFor(view: QuotaView, detail: Detail, now: number, gradientTitle?: string): Segment[] {
 	const segments: Segment[] = [];
-	if (detail.title) segments.push({ plain: "Codex", paint: (paint) => paint.bold(paint.codexTitle?.() ?? paint.fg("text", "Codex")) });
+	if (detail.title) {
+		const title = gradientTitle ?? "Codex";
+		segments.push({
+			plain: title,
+			paint: paint => paint.bold(gradientTitle && paint.gradient ? paint.gradient(title) : paint.fg("text", title)),
+		});
+	}
 	if (view.error) segments.push(textSegment(view.error, "dim"));
 	for (const window of windows(view.usage).slice(-detail.windows)) segments.push(windowSegment(window, now, detail));
 	if (view.apiCredits && detail.api !== "hidden" && !isExhausted(view.apiCredits, now)) {
@@ -308,7 +314,7 @@ export function renderQuota(view: QuotaView, width: number, paint: Paint, now = 
 	const error = view.error && [...view.error];
 	let segments: Segment[] = [];
 	for (const detail of DETAILS) {
-		const candidate = segmentsFor(view, detail, now);
+		const candidate = segmentsFor(view, detail, now, paint.gradientTitle);
 		if (minWidth(candidate) <= width) {
 			segments = candidate;
 			break;
